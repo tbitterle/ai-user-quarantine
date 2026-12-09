@@ -1,0 +1,353 @@
+---
+apiVersion: gateway.mulesoft.com/v1alpha1
+kind: Extension
+metadata:
+  labels:
+    title: AI User Quarantine
+    category: Security
+    description: >-
+      Blocks an individual end user (not the whole agent) on agents, MCP servers, A2A agents, LLM routes and APIs. Any OIDC IdP. Static, registry or strike-based lists, protocol-aware denials, pseudonymised audit, webhook alerts.
+    metadata/interfaceScope: api
+    metadata/capabilities/assetTypes: http,rest,mcp,a2a,a2a_v1,llm
+spec:
+  extends:
+    - name: extension-definition
+      namespace: default
+  properties:
+    # ---------------------------------------------------------------- mode
+    mode:
+      type: string
+      description: >-
+        'enforce' blocks quarantined users. 'monitor' only logs (and notifies)
+        what would have been blocked; use it for the first rollout.
+      enum: [enforce, monitor]
+      default: enforce
+    # ------------------------------------------------------------ identity
+    identitySources:
+      type: array
+      description: >-
+        Ordered list of places the end-user identity is read from; first hit
+        wins. 'authentication' = claims/principal set by a preceding
+        authentication policy (JWT Validation, OpenID Connect, ...).
+        'jwt' = bearer token in jwtHeader (see jwtTrust). 'header' = a trusted
+        user header forwarded by an agent (see trustedUserHeader).
+      items:
+        type: string
+        enum: [authentication, jwt, header]
+      default: [authentication, jwt]
+    jwtHeader:
+      type: string
+      description: Header carrying the end-user token (Bearer prefix optional).
+      default: authorization
+    jwtTrust:
+      type: string
+      description: >-
+        'requireAuthenticatedRequest' reads the token only if a preceding
+        policy already authenticated this request (recommended; put JWT
+        Validation first). 'verifySignature' verifies the signature with the
+        publicKeyPem of the matching issuer profile (stand-alone mode).
+        Unverified tokens are never trusted.
+      enum: [requireAuthenticatedRequest, verifySignature]
+      default: requireAuthenticatedRequest
+    issuerProfiles:
+      type: array
+      description: >-
+        One entry per identity provider. The user key becomes
+        '<alias>|<first non-empty userClaims value>'. Tokens from issuers that
+        are not listed are treated as unidentified unless allowUnknownIssuers.
+      items:
+        type: object
+        properties:
+          issuer:
+            type: string
+            description: Exact 'iss' value, e.g. https://login.microsoftonline.com/<tenant>/v2.0
+          alias:
+            type: string
+            description: Short stable name used in keys and logs, e.g. entra, okta, sfdc.
+          userClaims:
+            type: array
+            description: >-
+              Claim paths (dot notation) for the user, in order. Entra: oid;
+              Okta: uid or sub; Salesforce: user_id or sub; Auth0/Keycloak/Ping: sub.
+            items:
+              type: string
+          agentClaims:
+            type: array
+            description: >-
+              Claim paths identifying the calling agent/client, in order
+              (e.g. act.sub, azp, appid, client_id, cid).
+            items:
+              type: string
+          algorithm:
+            type: string
+            description: Signature algorithm when jwtTrust = verifySignature.
+            enum: [RS256, RS384, RS512, ES256, ES384]
+          publicKeyPem:
+            type: string
+            description: PEM public key when jwtTrust = verifySignature.
+        required: [issuer, alias]
+      default: []
+    allowUnknownIssuers:
+      type: boolean
+      description: >-
+        If true, tokens from unlisted issuers are keyed '<iss>|<sub>'. Keep
+        false to avoid subject collisions between identity providers.
+      default: false
+    defaultUserClaims:
+      type: array
+      description: User claim paths when a profile has none (or for unknown issuers).
+      items:
+        type: string
+      default: [oid, sub]
+    defaultAgentClaims:
+      type: array
+      description: Agent claim paths when a profile has none.
+      items:
+        type: string
+      default: [act.sub, azp, appid, client_id, cid]
+    trustedUserHeader:
+      type: string
+      description: >-
+        Header carrying the user id forwarded by an agent, e.g. x-end-user-id.
+        Honoured ONLY when the request was authenticated (Client ID
+        Enforcement / JWT) as one of trustedHeaderClientIds. Keyed 'hdr|<value>'.
+      default: ""
+    trustedHeaderClientIds:
+      type: array
+      description: Client IDs allowed to assert trustedUserHeader.
+      items:
+        type: string
+      default: []
+    caseInsensitiveIds:
+      type: boolean
+      description: Compare user ids case-insensitively (after Unicode NFKC normalisation).
+      default: true
+    unidentifiedAction:
+      type: string
+      description: >-
+        What to do with requests without a resolvable user. 'allow' (e.g.
+        machine-to-machine traffic) or 'deny' (instances that must only serve
+        identified users).
+      enum: [allow, deny]
+      default: allow
+    untrustedTokenAction:
+      type: string
+      description: >-
+        What to do when a bearer token IS present but cannot be trusted
+        (bad signature, alg none, expired, unknown issuer, not bound to the
+        authentication). 'deny' (default, hardening: a quarantined user cannot
+        escape by sending a broken or forged token) or 'allow' (treat as
+        unidentified).
+      enum: [deny, allow]
+      default: deny
+    # ---------------------------------------------------------- quarantine
+    quarantinedUsers:
+      type: array
+      description: >-
+        Static quarantine list (break-glass; editable via API Manager, the
+        Platform API, Terraform or the MuleSoft Platform MCP server).
+      items:
+        type: object
+        properties:
+          user:
+            type: string
+            description: >-
+              '<alias>|<id>' (recommended), '*|<id>' for any issuer, or
+              'hdr|<id>' for the trusted header.
+          agents:
+            type: array
+            description: >-
+              Limit to these agents (agent claim value, client ID, API instance
+              id or API name). Empty = every agent/API this policy protects.
+            items:
+              type: string
+          exceptAgents:
+            type: array
+            description: >-
+              Keep the user working on these agents/APIs even though the entry
+              applies everywhere else (e.g. production operations). Same matching
+              as agents; an exception always wins.
+            items:
+              type: string
+          tools:
+            type: array
+            description: >-
+              Graduated quarantine: block only these MCP tool names (tools/call)
+              for this user, e.g. write or send tools. Empty = block everything.
+              Requires protocol mcp and rpcAware.
+            items:
+              type: string
+          until:
+            type: string
+            description: Optional RFC 3339 end of the quarantine (auto-release).
+          reason:
+            type: string
+            description: Internal reason (logged; shown to the user only if showReason).
+          incident:
+            type: string
+            description: Ticket/incident reference shown to the user.
+        required: [user]
+      default: []
+    neverAutoQuarantine:
+      type: array
+      description: >-
+        User keys that automatic strike quarantine must never block (test or
+        break-glass accounts). Static and registry entries still apply.
+      items:
+        type: string
+      default: []
+    protectedAgents:
+      type: array
+      description: >-
+        Agents, client IDs or API instances (id or name) where AUTOMATIC
+        strike quarantines never block, e.g. production operations. Strikes
+        there are still counted and notified; static and registry entries
+        still apply.
+      items:
+        type: string
+      default: []
+    # ------------------------------------------------------------ registry
+    registryService:
+      type: string
+      format: service
+      description: >-
+        Optional quarantine registry (SOAR, ITSM, small service). Polled in the
+        background; expected JSON: {"entries":[{"user":..,"agents":[..],
+        "until":..,"reason":..,"incident":..}],"releases":["<user key>"]}.
+    registryPath:
+      type: string
+      default: /quarantine
+    registryAuthorization:
+      type: string
+      description: Authorization header value for the registry (e.g. Bearer ...).
+      default: ""
+      "@context":
+        "@characteristics":
+          - security:sensitive
+    registryPollSeconds:
+      type: integer
+      minimum: 5
+      default: 15
+    registryMaxStaleSeconds:
+      type: integer
+      description: >-
+        After this many seconds without a successful poll, log an error event
+        each poll. The last known good list keeps being enforced (fail static).
+      default: 300
+    # ------------------------------------------------------------- strikes
+    strikeStatusCodes:
+      type: array
+      description: >-
+        Upstream/guardrail response codes that count as a strike for the user
+        (e.g. 400 guardrail block, 403 rogue/kill, 429). Empty = off.
+      items:
+        type: integer
+      default: []
+    strikeHeader:
+      type: string
+      description: Response header that counts as a strike when present (e.g. set by a guardrail).
+      default: ""
+    strikeThreshold:
+      type: integer
+      minimum: 1
+      default: 5
+    strikeWindowSeconds:
+      type: integer
+      minimum: 10
+      default: 600
+    autoQuarantineSeconds:
+      type: integer
+      description: >-
+        0 = notify only (recommended default: human decides). >0 = quarantine
+        the user for this many seconds when the threshold is reached.
+      minimum: 0
+      default: 0
+    autoQuarantineScope:
+      type: string
+      description: "'agent' = only the agent where the strikes happened; 'all' = every agent on this gateway."
+      enum: [agent, all]
+      default: agent
+    # ------------------------------------------------------------ response
+    protocol:
+      type: string
+      description: Denial shape. 'auto' detects MCP / A2A / LLM / HTTP.
+      enum: [auto, mcp, a2a, llm, http]
+      default: auto
+    rpcAware:
+      type: boolean
+      description: >-
+        For MCP/A2A requests, buffer the (small) JSON-RPC request body so the
+        denial echoes the JSON-RPC id and the audit line records the method and
+        tool name. LLM and REST bodies are never buffered.
+      default: true
+    denyStatus:
+      type: integer
+      description: HTTP status for denials.
+      default: 403
+    message:
+      type: string
+      default: "Your access to this AI service is suspended. Please contact the service desk and quote the reference."
+    contactUrl:
+      type: string
+      default: ""
+    showReason:
+      type: boolean
+      description: Include the internal reason in the denial (default false, the reason may be sensitive).
+      default: false
+    # --------------------------------------------------------------- audit
+    auditMode:
+      type: string
+      description: >-
+        'decisions' logs blocks, monitor hits, strikes and unidentified
+        denials. 'all' additionally logs every allowed call (per-user activity
+        timeline). 'off' disables audit lines.
+      enum: [decisions, all, off]
+      default: decisions
+    pseudonymizeUsers:
+      type: boolean
+      description: Log an HMAC-SHA256 pseudonym instead of the user id (data minimisation).
+      default: true
+    pseudonymSalt:
+      type: string
+      description: Secret for the pseudonym HMAC. Same value on all instances = same pseudonym everywhere.
+      default: ""
+      "@context":
+        "@characteristics":
+          - security:sensitive
+    # -------------------------------------------------------------- notify
+    notifyService:
+      type: string
+      format: service
+      description: Optional webhook (SOAR, Slack/Teams incoming webhook, notifier). Sent in the background.
+    notifyPath:
+      type: string
+      default: /
+    notifyFormat:
+      type: string
+      enum: [generic, slack, teams]
+      default: generic
+    notifyAuthorization:
+      type: string
+      default: ""
+      "@context":
+        "@characteristics":
+          - security:sensitive
+    notifyOn:
+      type: array
+      items:
+        type: string
+        enum: [blocked, monitor, strike, autoQuarantine, registryStale]
+      default: [blocked, autoQuarantine, registryStale]
+    notifyIncludeUserId:
+      type: boolean
+      description: >-
+        Include the clear user key in notifications so the SOC can act in the
+        IdP. Default false (pseudonym + reference only).
+      default: false
+    notifyDedupSeconds:
+      type: integer
+      description: Same user + event is notified at most once per window (per gateway worker).
+      minimum: 0
+      default: 300
+  required:
+    - mode

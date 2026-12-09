@@ -1,0 +1,17 @@
+# Local Mode playground for ai-user-quarantine (test only).
+# Own compose project name: other playgrounds also live in a folder called "playground".
+# Host ports 8181-8185 (8081-8085 inside) to avoid clashes with other local gateways.
+# Upstreams/registry/notifier = test-harness/mockhub.py on the host (port 9100).
+name: uq-playground
+services:
+  local-flex:
+    image: mulesoft/flex-gateway:1.14.4
+    platform: linux/amd64
+    ports:
+      - 8181-8185:8081-8085
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./config:/usr/local/share/mulesoft/flex-gateway/conf.d/
+      # Registration: UQ_REGISTRATION (default ./registration/registration.yaml), mounted read-only.
+      - ${UQ_REGISTRATION:-./registration/registration.yaml}:/usr/local/share/mulesoft/flex-gateway/conf.d/registration.yaml:ro

@@ -18,7 +18,7 @@
 | `protectedAgents[]` | `[]` | Agents / client ids / API instances (e.g. production operations) where **automatic** quarantines never block; strikes there are still counted and notified, static/registry entries still apply |
 | `registryService`, `registryPath`, `registryAuthorization` | –, `/quarantine`, – | JSON registry `{entries:[...], releases:[...]}`, max 4 MB / 50k entries |
 | `registryPollSeconds`, `registryMaxStaleSeconds` | `15`, `300` | Poll interval; after maxStale a `registryStale` event fires (last-known list stays enforced) |
-| `strikeStatusCodes[]`, `strikeHeader` | `[]`, – | Upstream signals that count as a strike (empty = strikes off) |
+| `strikeStatusCodes[]`, `strikeHeader` | `[]`, – | Upstream signals that count as a strike (empty = strikes off). Read from the response **headers** only (status code, header presence); the response body is never buffered, so chunked/streamed responses are handled the same way. A JSON-RPC error inside an HTTP 200 is not a strike |
 | `strikeThreshold`, `strikeWindowSeconds` | `5`, `600` | N strikes in a fixed window |
 | `autoQuarantineSeconds` | `0` | `0` = notify only; >0 = auto-quarantine TTL |
 | `autoQuarantineScope` | `agent` | `agent` (only where strikes happened) or `all` |

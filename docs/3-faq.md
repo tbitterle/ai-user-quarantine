@@ -18,6 +18,10 @@
 
 **Will it flood Policy Violation alerts?** No. A violation is raised only for a denied request, never for forwarded calls (see Configuration → Policy violations).
 
+**Where do I see the blocks?** Each block raises one Policy Violation on the API instance. It shows in Anypoint Monitoring under policy violations (verified on managed Omni Gateway: 3 blocks gave +3, allowed calls 0). Every decision is also written as a structured audit log line. Local Mode has no control plane, so use the log lines there.
+
+**Does it work with chunked or streamed (SSE) traffic?** Yes. Requests without `Content-Length` (chunked, HTTP/2) are still peeked up to 256 KB to read the JSON-RPC method and tool name. Responses are judged on headers only (status code for strikes), so chunked and SSE responses are never buffered. Tested with chunked requests and responses on managed Omni Gateway and Local Mode.
+
 **Do I need to set `protocol` explicitly for A2A v0.3 agents?** No. `auto` recognises A2A by method (`message/send`, `tasks/*`, v1.0 `SendMessage`, `GetTask` …) and answers with a JSON-RPC error that echoes the request id. Set `a2a`/`mcp` only if a client sends JSON-RPC without a JSON `Content-Type`.
 
 **Privacy / GDPR?**

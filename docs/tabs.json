@@ -1,0 +1,7 @@
+[
+ {"key": "overview", "title": "Overview", "sortOrder": 0, "file": "0-overview.md"},
+ {"key": "configuration", "title": "Configuration", "sortOrder": 1, "file": "1-configuration.md"},
+ {"key": "examples", "title": "Examples", "sortOrder": 2, "file": "2-examples.md"},
+ {"key": "security", "title": "Security", "sortOrder": 3, "file": "4-security.md"},
+ {"key": "faq", "title": "FAQ & See Also", "sortOrder": 4, "file": "3-faq.md"}
+]

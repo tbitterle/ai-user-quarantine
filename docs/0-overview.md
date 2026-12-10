@@ -19,6 +19,17 @@ The gateway sees every call, so it's the one place that can enforce a block imme
    - One deduplicated webhook per event (Slack, Teams or generic JSON).
    - One pseudonymised `uq.v1` log line per decision. A single log query reconstructs the user's activity across every instance.
 
+## Where it sits next to the catalog
+| Policy | Stops | Relation |
+|---|---|---|
+| MuleSoft **Kill Switch** (Agent Fabric) | a whole agent, MCP server or LLM route; its per-user selector works on LLM routes only, with exact-match ids, and lets requests without the claim pass | Complementary. Kill switch for a broken agent; this policy for one person on every protocol (MCP tools, A2A, LLM, REST), issuer-qualified and normalised ids, scopes and expiry, and fail-closed on untrusted tokens. |
+| MuleSoft **JWT Validation** | requests without a valid token | Reused. Put it first and let this policy read its claims (`identitySources: [authentication]`), or let this policy verify the token itself (`jwtTrust: verifySignature`). |
+| MuleSoft **IP Blocklist** / **Rate Limiting** | a network address / a call volume | Different key. This policy keys on the end-user identity behind an agent, which an IP or a client id can't express. |
+| P4A detectors (honeytoken / decoy / aggregate-risk policies) | detect a suspicious session | Feed it. Their findings (or your SOAR) write the user to the registry, and this policy enforces the block on every protocol. |
+
+## Tested protocols
+MCP (Streamable HTTP, `tools/list` + `tools/call`), A2A v0.3 (`message/send`) and v1.0 (`SendMessage`), LLM (OpenAI chat completions, streaming and JSON) and REST. With `protocol: auto`, A2A and MCP are also recognised by their JSON-RPC method, so a v0.3 agent without an `a2a-version` header still gets a JSON-RPC denial.
+
 ## Recommended layering
 | Layer | Action | Speed |
 |---|---|---|
@@ -28,5 +39,6 @@ The gateway sees every call, so it's the one place that can enforce a block imme
 
 ## Limits
 - Inbound only. It acts on calls that go through the gateway.
-- Strike counters and auto-quarantines are per replica. For cluster-wide blocks, write to the registry.
+- Strike counters and auto-quarantines live in the gateway-local store (`LocalDataStorage`), not in remote DataStorage: shared by the API instances on one replica, not across replicas. For cluster-wide blocks, write to the registry.
+- Runtime: Flex / Omni Gateway **1.12.1 or later** (built with PDK 1.10, `--min-runtime-version 1.12.1`); tested on 1.14.4 (managed Omni Gateway and Local Mode).
 - Not a detection engine: it consumes signals from guardrails and SOAR.

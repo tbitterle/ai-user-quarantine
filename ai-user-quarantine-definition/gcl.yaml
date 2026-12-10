@@ -215,6 +215,7 @@ spec:
         background; expected JSON: {"entries":[{"user":..,"agents":[..],
         "until":..,"reason":..,"incident":..}],"releases":["<user key>"]}.
     registryPath:
+      description: Path of the registry JSON ({entries:[...], releases:[...]}) on registryService, polled in the background.
       type: string
       default: /quarantine
     registryAuthorization:
@@ -225,6 +226,7 @@ spec:
         "@characteristics":
           - security:sensitive
     registryPollSeconds:
+      description: How often the registry is polled, in seconds (background task, never on the request path).
       type: integer
       minimum: 5
       default: 15
@@ -248,10 +250,12 @@ spec:
       description: Response header that counts as a strike when present (e.g. set by a guardrail).
       default: ""
     strikeThreshold:
+      description: Number of strikes per user (and agent, see autoQuarantineScope) within strikeWindowSeconds that trips the threshold.
       type: integer
       minimum: 1
       default: 5
     strikeWindowSeconds:
+      description: Length of the fixed strike-counting window, in seconds.
       type: integer
       minimum: 10
       default: 600
@@ -285,9 +289,11 @@ spec:
       description: HTTP status for denials.
       default: 403
     message:
+      description: Neutral text shown to a quarantined user in the denial.
       type: string
       default: "Your access to this AI service is suspended. Please contact the service desk and quote the reference."
     contactUrl:
+      description: Service-desk URL added to every denial (optional).
       type: string
       default: ""
     showReason:
@@ -320,19 +326,23 @@ spec:
       format: service
       description: Optional webhook (SOAR, Slack/Teams incoming webhook, notifier). Sent in the background.
     notifyPath:
+      description: Path on notifyService that receives the webhook POST.
       type: string
       default: /
     notifyFormat:
+      description: "Webhook body format - generic JSON, Slack or Microsoft Teams incoming webhook."
       type: string
       enum: [generic, slack, teams]
       default: generic
     notifyAuthorization:
+      description: Authorization header value for the webhook (e.g. Bearer ...), optional.
       type: string
       default: ""
       "@context":
         "@characteristics":
           - security:sensitive
     notifyOn:
+      description: Event kinds that send a webhook.
       type: array
       items:
         type: string

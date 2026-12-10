@@ -23,7 +23,7 @@
 | `autoQuarantineSeconds` | `0` | `0` = notify only; >0 = auto-quarantine TTL |
 | `autoQuarantineScope` | `agent` | `agent` (only where strikes happened) or `all` |
 | `protocol` | `auto` | `auto` / `mcp` / `a2a` / `llm` / `http`; drives the denial shape |
-| `rpcAware` | `true` | Read MCP/A2A bodies (≤256 KB) to echo ids and scope by tool |
+| `rpcAware` | `true` | Peek at small JSON-RPC bodies to echo the id, recognise MCP/A2A by method and scope by tool. Decided from the headers first: only a `POST` with a JSON `Content-Type`, no declared `Content-Length` over 256 KB, on `protocol` `auto`/`mcp`/`a2a` and never on an LLM path. Uploads, non-JSON and LLM traffic are never buffered |
 | `denyStatus`, `message`, `contactUrl`, `showReason` | `403`, …, –, `false` | Denial details (the internal reason is hidden by default) |
 | `auditMode` | `decisions` | `decisions`, `all` (also allowed calls) or `off` |
 | `pseudonymizeUsers`, `pseudonymSalt` | `true`, – | HMAC-SHA256 pseudonym `p:<32 hex>`; salt ≥16 chars, sensitive |
@@ -31,6 +31,28 @@
 | `notifyOn[]` | `[blocked, autoQuarantine, registryStale]` | Event kinds |
 | `notifyIncludeUserId` | `false` | Put the clear user key in notifications |
 | `notifyDedupSeconds` | `300` | One event per kind/user/agent per window |
+
+## Policy violations (volume)
+A Policy Violation is raised **only when the policy denies a request** (quarantined user, untrusted token, or unidentified user with `unidentifiedAction: deny`), at most once per request. Forwarded calls never raise one, and `mode: monitor` raises none. Allowed traffic therefore adds no Policy Violation alerts; expect one per blocked call from a quarantined user.
+
+## Empty configuration
+Empty config (only `mode: enforce`) blocks no one by list, but it is **fail closed on tokens**: with no `issuerProfiles` and no authentication policy in front, any request that carries a bearer token is denied as `user_identity_invalid`; requests without a token pass. Configure `issuerProfiles` (and JWT Validation in front) first, and start with `mode: monitor`.
+
+## Fail-closed rules
+- A token that is present but forged, unsigned, expired or from an unknown issuer is denied (`untrustedTokenAction: deny`).
+- A tool-scoped entry (`tools: [...]`) also blocks an MCP `POST` whose body can't be inspected (over 256 KB or unparseable), so padding a call can't skip a tool quarantine.
+
+## External calls
+| Call | When | Credential | Timeout | Notes |
+|---|---|---|---|---|
+| Registry `GET registryService + registryPath` | background, every `registryPollSeconds` | optional `registryAuthorization` header value (sensitive field, stored in the policy config, sent as-is) | 5 s | Never on the request path. Last-known list stays enforced; `registryStale` fires after `registryMaxStaleSeconds`. Needs read access only. |
+| Webhook `POST notifyService + notifyPath` | background, deduplicated | optional `notifyAuthorization` (sensitive) | 3 s | Slack/Teams incoming webhook or any JSON endpoint; needs nothing beyond the right to post. |
+
+No tokens are minted or cached by the policy; no IdP is called (signatures are verified with the configured public keys).
+
+## Runtime and state
+- Minimum Flex / Omni Gateway runtime **1.12.1** (PDK 1.10). Tested on 1.14.4.
+- Strike counters and auto-quarantines use `LocalDataStorage`: per replica, shared by the API instances on that replica. Remote DataStorage is not used. With N replicas, a user may need up to N × `strikeThreshold` strikes; write cluster-wide blocks to the registry.
 
 Invalid configuration never crashes the gateway. The policy falls back to safe defaults and logs a warning.
 

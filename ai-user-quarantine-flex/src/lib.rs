@@ -291,11 +291,22 @@ async fn decide(
     pv: &PolicyViolations,
 ) -> Outcome {
     let s = &sh.s;
-    let proto = deny::detect(&s.protocol, &ReqView { path: &r.path, mcp_header: r.mcp_header, a2a_header: r.a2a_header });
+    let method_hint = r.body.as_ref().and_then(|b| b.get("method")).and_then(Value::as_str).map(str::to_string);
+    let proto = deny::detect(
+        &s.protocol,
+        &ReqView { path: &r.path, mcp_header: r.mcp_header, a2a_header: r.a2a_header, rpc_method: method_hint.as_deref() },
+    );
     let client_id = auth.as_ref().and_then(|a| a.client_id.clone());
     let resolved = resolve(sh, auth.as_ref(), &r, now.timestamp());
     let id = resolved.as_ref().ok().cloned();
     let tool = deny::tool_name(r.body.as_ref()).map(|t| norm_id(&t, true));
+    // Fail closed for tool-scoped entries when an MCP POST body could not be inspected
+    // (over the cap, unparseable): an oversized body must not slip past a tool quarantine.
+    let match_tool = if tool.is_none() && proto == deny::Proto::Mcp && r.body.is_none() && r.method.eq_ignore_ascii_case("POST") {
+        Some(rules::UNKNOWN_TOOL.to_string())
+    } else {
+        tool.clone()
+    };
     let mut ctx = Ctx {
         pseudo: id.as_ref().map(|i| pseudo_of(sh, i)).unwrap_or_default(),
         scope_agents: ctx_agents(sh, id.as_ref(), client_id.as_deref()),
@@ -348,15 +359,15 @@ async fn decide(
     // Static > registry > automatic. Any active, applicable entry blocks.
     let hit: Option<Entry> = s
         .static_rules
-        .find(&idn.key, &idn.id, &ctx.scope_agents, tool.as_deref(), now)
+        .find(&idn.key, &idn.id, &ctx.scope_agents, match_tool.as_deref(), now)
         .cloned()
-        .or_else(|| sh.registry.borrow().find(&idn.key, &idn.id, &ctx.scope_agents, tool.as_deref(), now).cloned());
+        .or_else(|| sh.registry.borrow().find(&idn.key, &idn.id, &ctx.scope_agents, match_tool.as_deref(), now).cloned());
     let hit = match hit {
         Some(h) => Some(h),
         None => lookup_auto(store, &idn.key)
             .await
             .map(|a| a.to_entry(&idn.key))
-            .filter(|e| e.active_at(now) && e.applies_to(&ctx.scope_agents, tool.as_deref()))
+            .filter(|e| e.active_at(now) && e.applies_to(&ctx.scope_agents, match_tool.as_deref()))
             // protectedAgents (e.g. production operations): automatic quarantines never block there.
             .filter(|_| !s.protected_agents.iter().any(|p| ctx.scope_agents.iter().any(|c| c == p))),
     };
@@ -395,25 +406,25 @@ async fn request_filter(
 ) -> Flow<Ctx> {
     let now = now_of(timer);
     let a = auth.authentication();
-    // MCP/A2A instances: buffer headers+body atomically (small JSON-RPC bodies) so the denial
-    // can echo the JSON-RPC id and the audit can name the tool. Everything else: headers only,
-    // nothing is buffered (no latency for LLM streaming or large uploads).
-    let buffer = sh.s.rpc_aware && matches!(sh.s.protocol.as_str(), "mcp" | "a2a");
-    let outcome = if buffer {
-        let hb = state.into_headers_body_state().await;
-        let h = hb.handler();
-        let mut r = read_req(h, &sh.s);
-        let ctype = h.header("content-type").unwrap_or_default().to_ascii_lowercase();
-        if hb.contains_body() && ctype.contains("json") {
-            let b = h.body();
+    // Headers first (Tommaso #2): only a POST with a JSON Content-Type and a declared
+    // Content-Length <= MAX_RPC_BODY is buffered, so the denial can echo the JSON-RPC id and
+    // `auto` can recognise A2A v0.3/v1.0 and MCP by method (Tommaso #3). Uploads, chunked,
+    // non-JSON and LLM traffic are never buffered.
+    let hs = state.into_headers_state().await;
+    let mut r = read_req(hs.handler(), &sh.s);
+    let ctype = hs.handler().header("content-type").unwrap_or_default();
+    let clen = hs.handler().header("content-length").and_then(|v| v.trim().parse::<usize>().ok());
+    let peek = deny::should_peek(&sh.s.protocol, sh.s.rpc_aware, &r.method, &ctype, clen, &r.path, MAX_RPC_BODY);
+    let outcome = if peek {
+        let hb = hs.into_headers_body_state().await;
+        if hb.contains_body() {
+            let b = hb.handler().body();
             if b.len() <= MAX_RPC_BODY {
                 r.body = serde_json::from_slice(&b).ok();
             }
         }
         decide(&sh, a, r, now, &store, pv).await
     } else {
-        let hs = state.into_headers_state().await;
-        let r = read_req(hs.handler(), &sh.s);
         decide(&sh, a, r, now, &store, pv).await
     };
     match outcome {

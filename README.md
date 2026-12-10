@@ -37,11 +37,11 @@ If one person misuses an agent, switching the agent off punishes every other use
 | | |
 |---|---|
 | Asset types | `http`, `rest`, `mcp`, `a2a`, `a2a_v1`, `llm` |
-| Gateway | Omni/Flex Gateway 1.14.x (tested 1.14.4, Local Mode + managed) |
+| Gateway | Omni/Flex Gateway 1.12.1 or later (PDK 1.10, `--min-runtime-version 1.12.1`); tested on 1.14.4, Local Mode + managed |
 | PDK | 1.10.0, Rust 1.89, `wasm32-wasip1` |
 | Placement | **After** JWT Validation / OpenID Connect / Client ID Enforcement |
 | Default stance | Unknown or forged token → deny; no token at all → `unidentifiedAction` (default allow, for m2m) |
-| Request body | Read only for MCP/A2A tool scoping (`rpcAware`), max 256 KB |
+| Request body | Peeked only for small JSON `POST`s (MCP/A2A JSON-RPC, ≤256 KB) to echo ids, detect the protocol and scope by tool; uploads, non-JSON and LLM bodies are never buffered |
 | State | Strike counters and auto-quarantines are **per gateway replica** (see FAQ) |
 
 ## Layout
@@ -58,7 +58,7 @@ cd ai-user-quarantine-definition && make build && anypoint-cli-v4 pdk policy-def
 cd ../ai-user-quarantine-flex
 # rust-toolchain.toml pins Rust 1.89 + wasm32-wasip1
 sh tests/fixtures/generate.sh   # throwaway test keys (never committed)
-cargo test --lib                # 47 unit + pdk-unit tests  (or: make test)
+cargo test --lib                # 53 unit + pdk-unit tests  (or: make test)
 make build                  # wasm
 make run                    # local gateway in Docker (needs playground/config/registration.yaml)
 ```

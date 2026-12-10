@@ -33,6 +33,55 @@ pub struct ReqView<'a> {
     pub path: &'a str,
     pub mcp_header: bool,
     pub a2a_header: bool,
+    /// JSON-RPC `method` from a bounded body peek (None when the body was not read).
+    pub rpc_method: Option<&'a str>,
+}
+
+/// Classify a JSON-RPC method name: MCP, A2A v0.3 (slash style) or A2A v1.0 (PascalCase).
+pub fn proto_of_rpc_method(m: &str) -> Option<Proto> {
+    const MCP_PREFIX: [&str; 9] =
+        ["tools/", "resources/", "prompts/", "notifications/", "completion/", "logging/", "sampling/", "elicitation/", "roots/"];
+    const A2A_V1: [&str; 11] = [
+        "SendMessage",
+        "SendStreamingMessage",
+        "GetTask",
+        "ListTasks",
+        "CancelTask",
+        "SubscribeToTask",
+        "CreateTaskPushNotificationConfig",
+        "GetTaskPushNotificationConfig",
+        "ListTaskPushNotificationConfig",
+        "DeleteTaskPushNotificationConfig",
+        "GetExtendedAgentCard",
+    ];
+    if m == "initialize" || m == "ping" || MCP_PREFIX.iter().any(|p| m.starts_with(p)) {
+        Some(Proto::Mcp)
+    } else if m.starts_with("message/") || m.starts_with("tasks/") || m.starts_with("agent/") || A2A_V1.contains(&m) {
+        Some(Proto::A2a)
+    } else {
+        None
+    }
+}
+
+/// Decide from headers alone whether a bounded JSON-RPC body peek is worth it (Tommaso #2/#3):
+/// only POST, only JSON, never a declared Content-Length over the cap, never for LLM paths.
+/// Uploads, non-JSON and LLM traffic stay on the headers-only path.
+pub fn should_peek(configured: &str, rpc_aware: bool, method: &str, ctype: &str, content_length: Option<usize>, path: &str, cap: usize) -> bool {
+    if !rpc_aware || !method.eq_ignore_ascii_case("POST") || !ctype.to_ascii_lowercase().contains("json") {
+        return false;
+    }
+    // No Content-Length (chunked / HTTP/2) is still peeked: JSON-RPC needs the method, and the
+    // buffered size is re-checked against the cap. A declared length over the cap is not read.
+    match content_length {
+        Some(0) => return false,
+        Some(n) if n > cap => return false,
+        _ => {}
+    }
+    match configured {
+        "mcp" | "a2a" => true,
+        "auto" => !looks_llm(&path.to_ascii_lowercase()),
+        _ => false,
+    }
 }
 
 fn llm_flavour(path: &str) -> Proto {
@@ -63,6 +112,8 @@ pub fn detect(configured: &str, r: &ReqView) -> Proto {
                 Proto::A2a
             } else if looks_llm(&p) {
                 llm_flavour(&p)
+            } else if let Some(pr) = r.rpc_method.and_then(proto_of_rpc_method) {
+                pr
             } else {
                 Proto::Http
             }

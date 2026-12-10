@@ -26,6 +26,9 @@ impl Source {
     }
 }
 
+/// Sentinel for an MCP request whose tool name could not be read (oversize / unparseable body).
+pub const UNKNOWN_TOOL: &str = "\u{0}unknown-tool";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     /// Normalised '<alias>|<id>' or '*|<id>'.
@@ -118,13 +121,14 @@ impl Entry {
         self.until.map_or(true, |u| now.timestamp() < u)
     }
 
-    /// `ctx_agents` / `tool` are already normalised (lowercase).
+    /// `ctx_agents` / `tool` are already normalised (lowercase). `tool == UNKNOWN_TOOL` means an
+    /// MCP request whose body could not be inspected: tool-scoped entries fail closed.
     pub fn applies_to(&self, ctx_agents: &[String], tool: Option<&str>) -> bool {
         if self.except_agents.iter().any(|a| ctx_agents.iter().any(|c| c == a)) {
             return false;
         }
         let agent_ok = self.agents.is_empty() || self.agents.iter().any(|a| ctx_agents.iter().any(|c| c == a));
-        let tool_ok = self.tools.is_empty() || tool.map_or(false, |t| self.tools.iter().any(|x| x == t));
+        let tool_ok = self.tools.is_empty() || tool.map_or(false, |t| t == UNKNOWN_TOOL || self.tools.iter().any(|x| x == t));
         agent_ok && tool_ok
     }
 }

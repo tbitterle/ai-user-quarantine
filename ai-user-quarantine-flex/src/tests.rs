@@ -337,7 +337,7 @@ fn u40_strike_window() {
 // ---------------------------------------------------------------------- deny
 #[test]
 fn u50_protocol_detection() {
-    let d = |cfg: &str, p: &str, m: bool, a: bool| deny::detect(cfg, &ReqView { path: p, mcp_header: m, a2a_header: a });
+    let d = |cfg: &str, p: &str, m: bool, a: bool| deny::detect(cfg, &ReqView { path: p, mcp_header: m, a2a_header: a, rpc_method: None });
     assert_eq!(d("auto", "/x", true, false), Proto::Mcp);
     assert_eq!(d("auto", "/tools/mcp", false, false), Proto::Mcp);
     assert_eq!(d("auto", "/agent", false, true), Proto::A2a);
@@ -346,6 +346,41 @@ fn u50_protocol_detection() {
     assert_eq!(d("auto", "/v1/messages", false, false), Proto::LlmAnthropic);
     assert_eq!(d("auto", "/orders/1", false, false), Proto::Http);
     assert_eq!(d("mcp", "/anything", false, false), Proto::Mcp);
+}
+
+#[test]
+fn u50b_auto_detects_rpc_by_method() {
+    // Tommaso #3: legacy A2A v0.3 / v1.0 JSON-RPC without a2a-version header or well-known path
+    let d = |p: &str, m: Option<&str>| deny::detect("auto", &ReqView { path: p, mcp_header: false, a2a_header: false, rpc_method: m });
+    assert_eq!(d("/", Some("message/send")), Proto::A2a);
+    assert_eq!(d("/", Some("tasks/get")), Proto::A2a);
+    assert_eq!(d("/agent/", Some("SendMessage")), Proto::A2a);
+    assert_eq!(d("/agent/", Some("GetTask")), Proto::A2a);
+    assert_eq!(d("/rpc", Some("tools/call")), Proto::Mcp);
+    assert_eq!(d("/rpc", Some("initialize")), Proto::Mcp);
+    assert_eq!(d("/orders", Some("createOrder")), Proto::Http);
+    assert_eq!(d("/orders", None), Proto::Http);
+    // explicit protocol always wins, path-based LLM detection wins over a body method
+    assert_eq!(deny::detect("http", &ReqView { path: "/", mcp_header: false, a2a_header: false, rpc_method: Some("message/send") }), Proto::Http);
+    assert_eq!(d("/v1/chat/completions", Some("message/send")), Proto::LlmOpenAi);
+}
+
+#[test]
+fn u50c_peek_only_small_json_posts() {
+    // Tommaso #2: decide from headers; non-JSON / uploads / chunked / LLM are never buffered
+    let cap = 256 * 1024;
+    let p = |cfg: &str, m: &str, ct: &str, cl: Option<usize>, path: &str| deny::should_peek(cfg, true, m, ct, cl, path, cap);
+    assert!(p("auto", "POST", "application/json", Some(120), "/"));
+    assert!(p("a2a", "POST", "application/json; charset=utf-8", Some(120), "/"));
+    assert!(!p("auto", "POST", "multipart/form-data; boundary=x", Some(5_000_000), "/upload"), "upload not buffered");
+    assert!(!p("auto", "POST", "application/octet-stream", Some(10), "/"), "non-JSON not buffered");
+    assert!(p("auto", "POST", "application/json", None, "/"), "chunked/HTTP2 JSON is peeked (size re-checked after)");
+    assert!(!p("auto", "POST", "application/json", Some(0), "/"), "empty body not buffered");
+    assert!(!p("auto", "POST", "application/json", Some(cap + 1), "/"), "over cap not buffered");
+    assert!(!p("auto", "POST", "application/json", Some(200), "/v1/chat/completions"), "LLM never buffered");
+    assert!(!p("http", "POST", "application/json", Some(200), "/"), "protocol http never buffered");
+    assert!(!p("auto", "GET", "application/json", Some(10), "/"));
+    assert!(!deny::should_peek("auto", false, "POST", "application/json", Some(10), "/", cap), "rpcAware=false");
 }
 
 fn denial(s: &Settings, p: Proto, body: Option<Value>, reason: Option<&str>) -> (u32, Value, HashMap<String, String>) {
@@ -642,6 +677,80 @@ mod wiring {
         let mut t = tester(cfg(json!({})), &be);
         assert_eq!(t.request(get(&tok_a("scoped-user", "Agent-A"))).status_code(), 403, "blocked on agent-a");
         assert_eq!(t.request(get(&tok_a("scoped-user", "agent-b"))).status_code(), 200, "free on agent-b");
+    }
+
+    #[test]
+    fn w04b_auto_a2a_v03_and_v10_get_jsonrpc_denials() {
+        // Tommaso #3: protocol auto, no a2a-version header, POST to the agent root
+        for (id, method) in [(json!("t-03"), "message/send"), (json!(7), "SendMessage")] {
+            let be = backend(200);
+            let mut t = tester(cfg(json!({"protocol": "auto"})), &be);
+            let req = UnitHttpRequest::post()
+                .with_path("/")
+                .with_header("authorization", &format!("Bearer {}", tok_a("bad-user", "agent-a")))
+                .with_header("content-type", "application/json")
+                .with_body(json!({"jsonrpc":"2.0","id":id,"method":method,"params":{}}).to_string());
+            let r = t.request(req);
+            assert_eq!(r.status_code(), 403);
+            let b = body(&r);
+            assert_eq!(b["jsonrpc"], "2.0", "{method}: JSON-RPC denial, not problem+json");
+            assert_eq!(b["id"], id);
+            assert!(be.next().is_none());
+        }
+    }
+
+    #[test]
+    fn w04c_non_json_upload_not_buffered_still_decided() {
+        // Tommaso #2: an upload takes the headers-only path; the decision still happens
+        let be = backend(200);
+        let mut t = tester(cfg(json!({"protocol": "auto"})), &be);
+        let up = |u: &str| {
+            UnitHttpRequest::post()
+                .with_path("/files")
+                .with_header("authorization", &format!("Bearer {}", tok_a(u, "agent-a")))
+                .with_header("content-type", "application/octet-stream")
+                .with_body("x".repeat(4096))
+        };
+        assert_eq!(t.request(up("bad-user")).status_code(), 403);
+        assert!(be.next().is_none());
+        assert_eq!(t.request(up("good-user")).status_code(), 200);
+    }
+
+    #[test]
+    fn w09b_tool_quarantine_fails_closed_on_uninspectable_body() {
+        let be = backend(200);
+        let mut t = tester(cfg(json!({"protocol": "mcp"})), &be);
+        let padded = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_email","pad":"x".repeat(300 * 1024)}}).to_string();
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/mcp")
+                .with_header("authorization", &format!("Bearer {}", tok_a("tool-user", "agent-a")))
+                .with_header("content-type", "application/json")
+                .with_body(padded),
+        );
+        assert_eq!(r.status_code(), 403, "oversize body must not bypass a tool-scoped quarantine");
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/mcp")
+                .with_header("authorization", &format!("Bearer {}", tok_a("tool-user", "agent-a")))
+                .with_header("content-type", "application/json")
+                .with_body("{not json".to_string()),
+        );
+        assert_eq!(r.status_code(), 403, "unparseable body fails closed for tool-scoped entries");
+    }
+
+    #[test]
+    fn w00_empty_config_fails_closed_on_tokens_only() {
+        // Documented behaviour: no issuerProfiles + no preceding auth policy -> a presented bearer
+        // token can't be trusted -> 403 user_identity_invalid; requests without a token pass.
+        let be = backend(200);
+        let mut t = tester(json!({"mode": "enforce"}).to_string(), &be);
+        let r = t.request(get(&tok_a("good-user", "agent-a")));
+        assert_eq!(r.status_code(), 403);
+        assert_eq!(body(&r)["code"], "user_identity_invalid");
+        assert!(be.next().is_none());
+        assert_eq!(t.request(UnitHttpRequest::get().with_path("/orders")).status_code(), 200);
+        assert!(be.next().is_some());
     }
 
     #[test]

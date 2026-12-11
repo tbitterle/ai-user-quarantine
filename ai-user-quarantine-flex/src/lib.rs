@@ -16,9 +16,9 @@
 //! * Audit: one pseudonymised "uq.v1" line per decision; optional per-call trail.
 //! * Notifications: queued, de-duplicated, sent from a background task (never on the request path).
 
-mod generated;
 pub(crate) mod audit;
 pub(crate) mod deny;
+mod generated;
 pub(crate) mod identity;
 pub(crate) mod notify;
 pub(crate) mod rules;
@@ -113,7 +113,8 @@ fn read_req<H: HeadersHandler + ?Sized>(h: &H, s: &Settings) -> Req {
         path: h.header(":path").unwrap_or_default(),
         auth_header: h.header(&s.jwt_header),
         user_header: s.trusted_user_header.as_deref().and_then(|n| h.header(n)),
-        mcp_header: h.header("mcp-protocol-version").is_some() || h.header("mcp-session-id").is_some(),
+        mcp_header: h.header("mcp-protocol-version").is_some()
+            || h.header("mcp-session-id").is_some(),
         a2a_header: h.header("a2a-version").is_some(),
         corr,
         trace: h.header("traceparent"),
@@ -125,13 +126,25 @@ fn auth_claims(a: &AuthenticationData) -> Option<Value> {
     let v = serde_json::to_value(&a.properties).ok()?;
     // Some authentication policies nest the claims; accept both shapes.
     let candidates = [v.get("claims").cloned(), Some(v.clone())];
-    candidates.into_iter().flatten().find(|c| c.is_object() && c.as_object().map_or(false, |o| !o.is_empty()))
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|c| c.is_object() && c.as_object().is_some_and(|o| !o.is_empty()))
 }
 
 fn verify(sh: &Shared, token: &str, payload: &Value, now: i64) -> Result<(), &'static str> {
-    let iss = payload.get("iss").and_then(Value::as_str).ok_or("jwt_no_iss")?;
-    let (_, v) = sh.verifiers.iter().find(|(i, _)| i == iss).ok_or("jwt_no_key_for_issuer")?;
-    let claims = v.validate(token.to_string()).map_err(|_| "jwt_bad_signature")?;
+    let iss = payload
+        .get("iss")
+        .and_then(Value::as_str)
+        .ok_or("jwt_no_iss")?;
+    let (_, v) = sh
+        .verifiers
+        .iter()
+        .find(|(i, _)| i == iss)
+        .ok_or("jwt_no_key_for_issuer")?;
+    let claims = v
+        .validate(token.to_string())
+        .map_err(|_| "jwt_bad_signature")?;
     let _ = claims;
     if !identity::time_valid(payload, now) {
         return Err("jwt_expired_or_not_yet_valid");
@@ -140,7 +153,12 @@ fn verify(sh: &Shared, token: &str, payload: &Value, now: i64) -> Result<(), &'s
 }
 
 /// Resolve the end user. Returns the identity or the reason none could be trusted.
-fn resolve(sh: &Shared, auth: Option<&AuthenticationData>, r: &Req, now: i64) -> Result<Identity, &'static str> {
+fn resolve(
+    sh: &Shared,
+    auth: Option<&AuthenticationData>,
+    r: &Req,
+    now: i64,
+) -> Result<Identity, &'static str> {
     let s = &sh.s;
     let mut why: &'static str = "no_identity";
     for src in &s.sources {
@@ -154,7 +172,9 @@ fn resolve(sh: &Shared, auth: Option<&AuthenticationData>, r: &Req, now: i64) ->
                 }
             }
             IdSource::Jwt => {
-                let Some(tok) = r.auth_header.as_deref().and_then(identity::bearer) else { continue };
+                let Some(tok) = r.auth_header.as_deref().and_then(identity::bearer) else {
+                    continue;
+                };
                 let Some((_h, payload)) = identity::decode_unverified(tok) else {
                     why = "jwt_malformed";
                     continue;
@@ -163,7 +183,13 @@ fn resolve(sh: &Shared, auth: Option<&AuthenticationData>, r: &Req, now: i64) ->
                     verify(sh, tok, &payload, now).map(|_| "jwt-verified")
                 } else {
                     match auth {
-                        Some(a) if identity::bound_to_auth(&payload, a.principal.as_deref(), a.client_id.as_deref()) => {
+                        Some(a)
+                            if identity::bound_to_auth(
+                                &payload,
+                                a.principal.as_deref(),
+                                a.client_id.as_deref(),
+                            ) =>
+                        {
                             Ok("jwt-bound")
                         }
                         Some(_) => Err("jwt_not_bound_to_authentication"),
@@ -176,7 +202,9 @@ fn resolve(sh: &Shared, auth: Option<&AuthenticationData>, r: &Req, now: i64) ->
                 }
             }
             IdSource::Header => {
-                let Some(v) = r.user_header.as_deref() else { continue };
+                let Some(v) = r.user_header.as_deref() else {
+                    continue;
+                };
                 // Local Mode JWT Validation may not fill client_id; the verified claims still name the client.
                 let mut cids: Vec<String> = Vec::new();
                 if let Some(a) = auth {
@@ -219,14 +247,25 @@ fn emit(sh: &Shared, line: Line) {
     }
 }
 
-fn queue(sh: &Shared, kind: &'static str, ctx: &Ctx, reference: Option<String>, detail: Option<String>, ts: i64) {
+fn queue(
+    sh: &Shared,
+    kind: &'static str,
+    ctx: &Ctx,
+    reference: Option<String>,
+    detail: Option<String>,
+    ts: i64,
+) {
     if !sh.s.notify_on(kind) {
         return;
     }
     let e = Event {
         kind,
         user: ctx.pseudo.clone(),
-        user_key: if sh.s.notify.include_user_id { ctx.id.as_ref().map(|i| i.key.clone()) } else { None },
+        user_key: if sh.s.notify.include_user_id {
+            ctx.id.as_ref().map(|i| i.key.clone())
+        } else {
+            None
+        },
         idp: ctx.id.as_ref().map(|i| i.alias.clone()),
         agent: ctx.scope_agents.first().cloned(),
         api: sh.api.clone(),
@@ -273,13 +312,16 @@ async fn lookup_auto(store: &LocalDataStorage, key: &str) -> Option<AutoEntry> {
     }
 }
 
+#[allow(clippy::large_enum_variant)] // short-lived per request, never stored
 enum Outcome {
     Pass(Ctx),
     Deny(Response),
 }
 
 fn to_response(d: deny::Denial) -> Response {
-    Response::new(d.status).with_headers(d.headers).with_body(d.body)
+    Response::new(d.status)
+        .with_headers(d.headers)
+        .with_body(d.body)
 }
 
 async fn decide(
@@ -291,10 +333,20 @@ async fn decide(
     pv: &PolicyViolations,
 ) -> Outcome {
     let s = &sh.s;
-    let method_hint = r.body.as_ref().and_then(|b| b.get("method")).and_then(Value::as_str).map(str::to_string);
+    let method_hint = r
+        .body
+        .as_ref()
+        .and_then(|b| b.get("method"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let proto = deny::detect(
         &s.protocol,
-        &ReqView { path: &r.path, mcp_header: r.mcp_header, a2a_header: r.a2a_header, rpc_method: method_hint.as_deref() },
+        &ReqView {
+            path: &r.path,
+            mcp_header: r.mcp_header,
+            a2a_header: r.a2a_header,
+            rpc_method: method_hint.as_deref(),
+        },
     );
     let client_id = auth.as_ref().and_then(|a| a.client_id.clone());
     let resolved = resolve(sh, auth.as_ref(), &r, now.timestamp());
@@ -302,7 +354,11 @@ async fn decide(
     let tool = deny::tool_name(r.body.as_ref()).map(|t| norm_id(&t, true));
     // Fail closed for tool-scoped entries when an MCP POST body could not be inspected
     // (over the cap, unparseable): an oversized body must not slip past a tool quarantine.
-    let match_tool = if tool.is_none() && proto == deny::Proto::Mcp && r.body.is_none() && r.method.eq_ignore_ascii_case("POST") {
+    let match_tool = if tool.is_none()
+        && proto == deny::Proto::Mcp
+        && r.body.is_none()
+        && r.method.eq_ignore_ascii_case("POST")
+    {
         Some(rules::UNKNOWN_TOOL.to_string())
     } else {
         tool.clone()
@@ -325,28 +381,57 @@ async fn decide(
         let why = *resolved.as_ref().err().unwrap_or(&"no_identity");
         // Hardening: a token was presented but could not be trusted. Never downgrade that to
         // "unidentified + allow": a quarantined user could otherwise escape with a broken token.
-        let untrusted = why.starts_with("jwt_") || why == "unknown_issuer" || why == "no_user_claim" || why == "invalid_user_claim";
+        let untrusted = why.starts_with("jwt_")
+            || why == "unknown_issuer"
+            || why == "no_user_claim"
+            || why == "invalid_user_claim";
         if untrusted && s.deny_untrusted_token {
-            let mut l = base_line(sh, if s.enforce { "untrusted_token_blocked" } else { "untrusted_token_monitor" }, &ctx);
+            let mut l = base_line(
+                sh,
+                if s.enforce {
+                    "untrusted_token_blocked"
+                } else {
+                    "untrusted_token_monitor"
+                },
+                &ctx,
+            );
             l.detail = Some(why.to_string());
             emit(sh, l);
             if s.enforce {
                 if pv.policy_violation().is_none() {
                     pv.generate_policy_violation();
                 }
-                return Outcome::Deny(to_response(deny::deny(s, proto, r.body.as_ref(), Why::UntrustedToken)));
+                return Outcome::Deny(to_response(deny::deny(
+                    s,
+                    proto,
+                    r.body.as_ref(),
+                    Why::UntrustedToken,
+                )));
             }
             return Outcome::Pass(ctx);
         }
         if s.deny_unidentified {
-            let mut l = base_line(sh, if s.enforce { "unidentified_blocked" } else { "unidentified_monitor" }, &ctx);
+            let mut l = base_line(
+                sh,
+                if s.enforce {
+                    "unidentified_blocked"
+                } else {
+                    "unidentified_monitor"
+                },
+                &ctx,
+            );
             l.detail = Some(why.to_string());
             emit(sh, l);
             if s.enforce {
                 if pv.policy_violation().is_none() {
                     pv.generate_policy_violation();
                 }
-                return Outcome::Deny(to_response(deny::deny(s, proto, r.body.as_ref(), Why::Unidentified)));
+                return Outcome::Deny(to_response(deny::deny(
+                    s,
+                    proto,
+                    r.body.as_ref(),
+                    Why::Unidentified,
+                )));
             }
         } else if s.audit == AuditMode::All {
             let mut l = base_line(sh, "unidentified_allowed", &ctx);
@@ -359,9 +444,26 @@ async fn decide(
     // Static > registry > automatic. Any active, applicable entry blocks.
     let hit: Option<Entry> = s
         .static_rules
-        .find(&idn.key, &idn.id, &ctx.scope_agents, match_tool.as_deref(), now)
+        .find(
+            &idn.key,
+            &idn.id,
+            &ctx.scope_agents,
+            match_tool.as_deref(),
+            now,
+        )
         .cloned()
-        .or_else(|| sh.registry.borrow().find(&idn.key, &idn.id, &ctx.scope_agents, match_tool.as_deref(), now).cloned());
+        .or_else(|| {
+            sh.registry
+                .borrow()
+                .find(
+                    &idn.key,
+                    &idn.id,
+                    &ctx.scope_agents,
+                    match_tool.as_deref(),
+                    now,
+                )
+                .cloned()
+        });
     let hit = match hit {
         Some(h) => Some(h),
         None => lookup_auto(store, &idn.key)
@@ -369,26 +471,50 @@ async fn decide(
             .map(|a| a.to_entry(&idn.key))
             .filter(|e| e.active_at(now) && e.applies_to(&ctx.scope_agents, match_tool.as_deref()))
             // protectedAgents (e.g. production operations): automatic quarantines never block there.
-            .filter(|_| !s.protected_agents.iter().any(|p| ctx.scope_agents.iter().any(|c| c == p))),
+            .filter(|_| {
+                !s.protected_agents
+                    .iter()
+                    .any(|p| ctx.scope_agents.iter().any(|c| c == p))
+            }),
     };
 
     if let Some(e) = hit {
-        let reference = e.incident.clone().unwrap_or_else(|| audit::reference(&ctx.pseudo));
+        let reference = e
+            .incident
+            .clone()
+            .unwrap_or_else(|| audit::reference(&ctx.pseudo));
         let kind = if s.enforce { "blocked" } else { "monitor" };
         let mut l = base_line(sh, kind, &ctx);
         l.rule = Some(e.source.as_str());
         l.reference = Some(reference.clone());
         l.reason = e.reason.clone();
         emit(sh, l);
-        queue(sh, kind, &ctx, Some(reference.clone()), e.reason.clone(), now.timestamp());
+        queue(
+            sh,
+            kind,
+            &ctx,
+            Some(reference.clone()),
+            e.reason.clone(),
+            now.timestamp(),
+        );
         if s.enforce {
             if pv.policy_violation().is_none() {
                 match &client_id {
-                    Some(cid) => pv.generate_policy_violation_for_client_app(String::new(), cid.clone()),
+                    Some(cid) => {
+                        pv.generate_policy_violation_for_client_app(String::new(), cid.clone())
+                    }
                     None => pv.generate_policy_violation(),
                 }
             }
-            let d = deny::deny(s, proto, r.body.as_ref(), Why::Quarantined { reference: &reference, reason: e.reason.as_deref() });
+            let d = deny::deny(
+                s,
+                proto,
+                r.body.as_ref(),
+                Why::Quarantined {
+                    reference: &reference,
+                    reason: e.reason.as_deref(),
+                },
+            );
             return Outcome::Deny(to_response(d));
         }
     }
@@ -413,8 +539,19 @@ async fn request_filter(
     let hs = state.into_headers_state().await;
     let mut r = read_req(hs.handler(), &sh.s);
     let ctype = hs.handler().header("content-type").unwrap_or_default();
-    let clen = hs.handler().header("content-length").and_then(|v| v.trim().parse::<usize>().ok());
-    let peek = deny::should_peek(&sh.s.protocol, sh.s.rpc_aware, &r.method, &ctype, clen, &r.path, MAX_RPC_BODY);
+    let clen = hs
+        .handler()
+        .header("content-length")
+        .and_then(|v| v.trim().parse::<usize>().ok());
+    let peek = deny::should_peek(
+        &sh.s.protocol,
+        sh.s.rpc_aware,
+        &r.method,
+        &ctype,
+        clen,
+        &r.path,
+        MAX_RPC_BODY,
+    );
     let outcome = if peek {
         let hb = hs.into_headers_body_state().await;
         if hb.contains_body() {
@@ -433,8 +570,16 @@ async fn request_filter(
     }
 }
 
-async fn response_filter(state: ResponseState, data: RequestData<Ctx>, sh: Rc<Shared>, timer: &Timer, store: Rc<LocalDataStorage>) {
-    let RequestData::Continue(ctx) = data else { return };
+async fn response_filter(
+    state: ResponseState,
+    data: RequestData<Ctx>,
+    sh: Rc<Shared>,
+    timer: &Timer,
+    store: Rc<LocalDataStorage>,
+) {
+    let RequestData::Continue(ctx) = data else {
+        return;
+    };
     let s = &sh.s;
     let Some(id) = ctx.id.clone() else { return };
     if !s.strikes.enabled() && s.audit != AuditMode::All {
@@ -452,13 +597,26 @@ async fn response_filter(state: ResponseState, data: RequestData<Ctx>, sh: Rc<Sh
     if !s.strikes.enabled() {
         return;
     }
-    let header_hit = s.strikes.header.as_deref().map_or(false, |n| h.header(n).is_some());
+    let header_hit = s
+        .strikes
+        .header
+        .as_deref()
+        .is_some_and(|n| h.header(n).is_some());
     if !strikes::is_strike(status, &s.strikes.codes, header_hit) {
         return;
     }
-    let scope = if s.strikes.scope_all { "*".to_string() } else { ctx.scope_agents.first().cloned().unwrap_or_default() };
+    let scope = if s.strikes.scope_all {
+        "*".to_string()
+    } else {
+        ctx.scope_agents.first().cloned().unwrap_or_default()
+    };
     let skey = format!("strike:{}#{}", id.key, scope);
-    let prev = store.get::<StrikeState>(&skey).await.ok().flatten().map(|(v, _)| v);
+    let prev = store
+        .get::<StrikeState>(&skey)
+        .await
+        .ok()
+        .flatten()
+        .map(|(v, _)| v);
     let (next, outcome) = strikes::record(prev, now, s.strikes.window_s, s.strikes.threshold);
     let _ = store.store(&skey, &StoreMode::Always, &next).await;
     let mut l = base_line(&sh, "strike", &ctx);
@@ -470,21 +628,52 @@ async fn response_filter(state: ResponseState, data: RequestData<Ctx>, sh: Rc<Sh
         }
         StrikeOutcome::Tripped(n) => {
             l.event = "strike_threshold";
-            l.detail = Some(format!("count={n}/{} window={}s", s.strikes.threshold, s.strikes.window_s));
+            l.detail = Some(format!(
+                "count={n}/{} window={}s",
+                s.strikes.threshold, s.strikes.window_s
+            ));
             emit(&sh, l);
             let reference = audit::reference(&ctx.pseudo);
-            queue(&sh, "strike", &ctx, Some(reference.clone()), Some(format!("{n} strikes")), now);
+            queue(
+                &sh,
+                "strike",
+                &ctx,
+                Some(reference.clone()),
+                Some(format!("{n} strikes")),
+                now,
+            );
             let exempt = s.never_auto.iter().any(|k| k == &id.key);
             if s.strikes.auto_s > 0 && !exempt {
-                let agents = if s.strikes.scope_all { Vec::new() } else { vec![scope.clone()] };
-                let entry = AutoEntry { until: now + s.strikes.auto_s, agents, reference: reference.clone() };
-                let _ = store.store(&format!("auto:{}", id.key), &StoreMode::Always, &entry).await;
+                let agents = if s.strikes.scope_all {
+                    Vec::new()
+                } else {
+                    vec![scope.clone()]
+                };
+                let entry = AutoEntry {
+                    until: now + s.strikes.auto_s,
+                    agents,
+                    reference: reference.clone(),
+                };
+                let _ = store
+                    .store(&format!("auto:{}", id.key), &StoreMode::Always, &entry)
+                    .await;
                 let mut a = base_line(&sh, "auto_quarantine", &ctx);
                 a.rule = Some("auto");
                 a.reference = Some(reference.clone());
-                a.detail = Some(format!("until={} scope={}", entry.until, if s.strikes.scope_all { "all" } else { "agent" }));
+                a.detail = Some(format!(
+                    "until={} scope={}",
+                    entry.until,
+                    if s.strikes.scope_all { "all" } else { "agent" }
+                ));
                 emit(&sh, a);
-                queue(&sh, "autoQuarantine", &ctx, Some(reference), Some(format!("{}s", s.strikes.auto_s)), now);
+                queue(
+                    &sh,
+                    "autoQuarantine",
+                    &ctx,
+                    Some(reference),
+                    Some(format!("{}s", s.strikes.auto_s)),
+                    now,
+                );
             }
         }
     }
@@ -522,12 +711,24 @@ async fn background(
     }
 }
 
-async fn poll_registry(sh: &Shared, client: &HttpClient, svc: &Service, store: &LocalDataStorage, now: i64) {
+async fn poll_registry(
+    sh: &Shared,
+    client: &HttpClient,
+    svc: &Service,
+    store: &LocalDataStorage,
+    now: i64,
+) {
     let mut headers: Vec<(&str, &str)> = vec![("accept", "application/json")];
     if let Some(a) = sh.s.registry_authorization.as_deref() {
         headers.push(("authorization", a));
     }
-    let res = client.request(svc).path(&sh.s.registry_path).headers(headers).timeout(Duration::from_secs(5)).get().await;
+    let res = client
+        .request(svc)
+        .path(&sh.s.registry_path)
+        .headers(headers)
+        .timeout(Duration::from_secs(5))
+        .get()
+        .await;
     let result: Result<rules::RegistryDoc, String> = match res {
         Ok(r) if r.status_code() == 200 => rules::parse_registry(r.body(), sh.s.case_insensitive),
         Ok(r) => Err(format!("registry HTTP {}", r.status_code())),
@@ -541,7 +742,11 @@ async fn poll_registry(sh: &Shared, client: &HttpClient, svc: &Service, store: &
             }
             *sh.registry.borrow_mut() = doc.rules;
             sh.registry_ok_at.set(Some(now));
-            logger::debug!("[ai-user-quarantine] registry refreshed: {n} entries, {} releases, {} skipped", doc.releases.len(), doc.skipped);
+            logger::debug!(
+                "[ai-user-quarantine] registry refreshed: {n} entries, {} releases, {} skipped",
+                doc.releases.len(),
+                doc.skipped
+            );
         }
         Err(e) => {
             let last = sh.registry_ok_at.get().unwrap_or(sh.started_at);
@@ -550,12 +755,25 @@ async fn poll_registry(sh: &Shared, client: &HttpClient, svc: &Service, store: &
                 let l = Line {
                     event: "registry_stale",
                     api: sh.api.clone(),
-                    detail: Some(format!("{e}; stale {stale}s; enforcing last known list ({} entries)", sh.registry.borrow().len())),
+                    detail: Some(format!(
+                        "{e}; stale {stale}s; enforcing last known list ({} entries)",
+                        sh.registry.borrow().len()
+                    )),
                     ..Default::default()
                 };
                 logger::error!("{}", l.render());
-                let ctx = Ctx { pseudo: "registry".into(), ..Default::default() };
-                queue(sh, "registryStale", &ctx, None, Some(util::safe(&e, 200)), now);
+                let ctx = Ctx {
+                    pseudo: "registry".into(),
+                    ..Default::default()
+                };
+                queue(
+                    sh,
+                    "registryStale",
+                    &ctx,
+                    None,
+                    Some(util::safe(&e, 200)),
+                    now,
+                );
             } else {
                 logger::warn!("[ai-user-quarantine] {e} (stale {stale}s, keeping last known list)");
             }
@@ -570,10 +788,19 @@ async fn claim_event(store: &LocalDataStorage, ev: &notify::Event, window: i64) 
     if window <= 0 {
         return true;
     }
-    let key = format!("ntf:{}|{}|{}|{}", ev.kind, ev.user, ev.agent.as_deref().unwrap_or(""), ev.api.as_deref().unwrap_or(""));
+    let key = format!(
+        "ntf:{}|{}|{}|{}",
+        ev.kind,
+        ev.user,
+        ev.agent.as_deref().unwrap_or(""),
+        ev.api.as_deref().unwrap_or("")
+    );
     match store.get::<i64>(&key).await {
         Ok(None) => store.store(&key, &StoreMode::Absent, &ev.ts).await.is_ok(),
-        Ok(Some((sent_at, cas))) if ev.ts - sent_at >= window => store.store(&key, &StoreMode::Cas(cas), &ev.ts).await.is_ok(),
+        Ok(Some((sent_at, cas))) if ev.ts - sent_at >= window => store
+            .store(&key, &StoreMode::Cas(cas), &ev.ts)
+            .await
+            .is_ok(),
         Ok(Some(_)) => false,
         Err(_) => true, // store unavailable: prefer a duplicate over a lost alert
     }
@@ -581,9 +808,14 @@ async fn claim_event(store: &LocalDataStorage, ev: &notify::Event, window: i64) 
 
 async fn flush(sh: &Shared, client: &HttpClient, svc: &Service, store: &LocalDataStorage) {
     for _ in 0..MAX_NOTIFY_PER_TICK {
-        let Some(ev) = sh.outbox.borrow_mut().queue.pop_front() else { break };
+        let Some(ev) = sh.outbox.borrow_mut().queue.pop_front() else {
+            break;
+        };
         if !claim_event(store, &ev, sh.s.notify.dedup_s).await {
-            logger::debug!("[ai-user-quarantine] notification '{}' already sent by another worker", ev.kind);
+            logger::debug!(
+                "[ai-user-quarantine] notification '{}' already sent by another worker",
+                ev.kind
+            );
             continue;
         }
         let body = notify::payload(&sh.s.notify.format, &ev).to_string();
@@ -603,8 +835,15 @@ async fn flush(sh: &Shared, client: &HttpClient, svc: &Service, store: &LocalDat
             Ok(r) if (200..300).contains(&r.status_code()) => {
                 logger::debug!("[ai-user-quarantine] notification '{}' delivered", ev.kind)
             }
-            Ok(r) => logger::warn!("[ai-user-quarantine] notification '{}' rejected: HTTP {}", ev.kind, r.status_code()),
-            Err(e) => logger::warn!("[ai-user-quarantine] notification '{}' failed: {e:?}", ev.kind),
+            Ok(r) => logger::warn!(
+                "[ai-user-quarantine] notification '{}' rejected: HTTP {}",
+                ev.kind,
+                r.status_code()
+            ),
+            Err(e) => logger::warn!(
+                "[ai-user-quarantine] notification '{}' failed: {e:?}",
+                ev.kind
+            ),
         }
     }
 }
@@ -693,13 +932,19 @@ fn build_verifiers(s: &Settings) -> Vec<(String, SignatureValidator)> {
             "ES256" => (SigningAlgorithm::Es, SigningKeyLength::Len256),
             "ES384" => (SigningAlgorithm::Es, SigningKeyLength::Len384),
             other => {
-                logger::error!("[ai-user-quarantine] issuer '{}': unsupported algorithm '{other}'", p.issuer);
+                logger::error!(
+                    "[ai-user-quarantine] issuer '{}': unsupported algorithm '{other}'",
+                    p.issuer
+                );
                 continue;
             }
         };
         match SignatureValidator::new(a, l, pem.clone()) {
             Ok(v) => out.push((p.issuer.clone(), v)),
-            Err(e) => logger::error!("[ai-user-quarantine] issuer '{}': invalid public key: {e:?}", p.issuer),
+            Err(e) => logger::error!(
+                "[ai-user-quarantine] issuer '{}': invalid public key: {e:?}",
+                p.issuer
+            ),
         }
     }
     out
@@ -715,8 +960,8 @@ async fn configure(
     metadata: Metadata,
     policy_violations: PolicyViolations,
 ) -> Result<()> {
-    let config: Config =
-        serde_json::from_slice(&bytes).map_err(|e| anyhow!("ai-user-quarantine: cannot parse configuration: {e}"))?;
+    let config: Config = serde_json::from_slice(&bytes)
+        .map_err(|e| anyhow!("ai-user-quarantine: cannot parse configuration: {e}"))?;
     let timer = clock.period(Duration::from_secs(1));
     let now = now_of(&timer);
     let settings = Settings::from_raw(raw_from(&config), now);
@@ -728,12 +973,15 @@ async fn configure(
         .name
         .clone()
         .or_else(|| metadata.api_metadata.id.clone());
-    let api_ids: Vec<String> = [metadata.api_metadata.id.clone(), metadata.api_metadata.name.clone()]
-        .into_iter()
-        .flatten()
-        .map(|x| norm_id(&x, true))
-        .filter(|x| !x.is_empty())
-        .collect();
+    let api_ids: Vec<String> = [
+        metadata.api_metadata.id.clone(),
+        metadata.api_metadata.name.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|x| norm_id(&x, true))
+    .filter(|x| !x.is_empty())
+    .collect();
     let verifiers = build_verifiers(&settings);
     logger::info!(
         "[ai-user-quarantine] started: mode={} sources={:?} profiles={} static={} verifiers={} registry={} notify={} strikes={}",
@@ -762,9 +1010,27 @@ async fn configure(
 
     let (sh_req, sh_res, sh_bg) = (Rc::clone(&sh), Rc::clone(&sh), Rc::clone(&sh));
     let (st_req, st_res, st_bg) = (Rc::clone(&store), Rc::clone(&store), Rc::clone(&store));
-    let filter = on_request(|rs, auth| request_filter(rs, auth, Rc::clone(&sh_req), &timer, Rc::clone(&st_req), &policy_violations))
-        .on_response(|rs, data| response_filter(rs, data, Rc::clone(&sh_res), &timer, Rc::clone(&st_res)));
-    let bg = background(sh_bg, &timer, &client, st_bg, config.registry_service.clone(), config.notify_service.clone());
+    let filter = on_request(|rs, auth| {
+        request_filter(
+            rs,
+            auth,
+            Rc::clone(&sh_req),
+            &timer,
+            Rc::clone(&st_req),
+            &policy_violations,
+        )
+    })
+    .on_response(|rs, data| {
+        response_filter(rs, data, Rc::clone(&sh_res), &timer, Rc::clone(&st_res))
+    });
+    let bg = background(
+        sh_bg,
+        &timer,
+        &client,
+        st_bg,
+        config.registry_service.clone(),
+        config.notify_service.clone(),
+    );
     let (res, _) = futures::join!(launcher.launch(filter), bg);
     res?;
     Ok(())

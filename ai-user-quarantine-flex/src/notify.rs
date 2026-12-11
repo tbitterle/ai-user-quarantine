@@ -73,7 +73,8 @@ fn title(kind: &str) -> &'static str {
 
 pub fn payload(format: &str, e: &Event) -> Value {
     let who = e.user_key.as_deref().unwrap_or(&e.user);
-    let line = |k: &str, v: &Option<String>| v.as_deref().map(|x| format!("*{k}:* {}", safe(x, 200)));
+    let line =
+        |k: &str, v: &Option<String>| v.as_deref().map(|x| format!("*{k}:* {}", safe(x, 200)));
     let facts: Vec<String> = [
         Some(format!("*User:* {}", safe(who, 120))),
         line("IdP", &e.idp),

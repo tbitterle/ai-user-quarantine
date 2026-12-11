@@ -41,7 +41,10 @@ pub fn norm_key(raw: &str, case_insensitive: bool) -> String {
 
 /// Safe for logs and headers: printable ASCII-ish, bounded length.
 pub fn safe(s: &str, max: usize) -> String {
-    s.chars().filter(|c| !c.is_control() && !is_format_char(*c)).take(max).collect()
+    s.chars()
+        .filter(|c| !c.is_control() && !is_format_char(*c))
+        .take(max)
+        .collect()
 }
 
 /// Path without query string / fragment (query strings often carry PII or secrets).

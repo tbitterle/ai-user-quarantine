@@ -167,7 +167,11 @@ fn non_empty(s: Option<String>) -> Option<String> {
 
 fn strings(v: Option<Vec<String>>, default: &[&str]) -> Vec<String> {
     match v {
-        Some(list) => list.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        Some(list) => list
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
         None => default.iter().map(|s| s.to_string()).collect(),
     }
 }
@@ -205,14 +209,25 @@ impl Settings {
 
         let jwt_verify = r.jwt_trust.as_deref() == Some("verifySignature");
         let default_user_claims = strings(r.default_user_claims, &["oid", "sub"]);
-        let default_agent_claims = strings(r.default_agent_claims, &["act.sub", "azp", "appid", "client_id", "cid"]);
+        let default_agent_claims = strings(
+            r.default_agent_claims,
+            &["act.sub", "azp", "appid", "client_id", "cid"],
+        );
 
         let mut profiles: Vec<Profile> = Vec::new();
         for p in r.issuer_profiles {
             let issuer = p.issuer.trim().to_string();
             let alias = p.alias.trim().to_ascii_lowercase();
-            if issuer.is_empty() || alias.is_empty() || alias.contains('|') || alias == "*" || alias == "hdr" {
-                warnings.push(format!("issuer profile '{}' / alias '{}' invalid, ignored", issuer, alias));
+            if issuer.is_empty()
+                || alias.is_empty()
+                || alias.contains('|')
+                || alias == "*"
+                || alias == "hdr"
+            {
+                warnings.push(format!(
+                    "issuer profile '{}' / alias '{}' invalid, ignored",
+                    issuer, alias
+                ));
                 continue;
             }
             if profiles.iter().any(|x| x.issuer == issuer) {
@@ -223,16 +238,32 @@ impl Settings {
                 (Some(a), Some(k)) => Some((a, k)),
                 (None, None) => None,
                 _ => {
-                    warnings.push(format!("issuer '{issuer}': algorithm and publicKeyPem must be set together"));
+                    warnings.push(format!(
+                        "issuer '{issuer}': algorithm and publicKeyPem must be set together"
+                    ));
                     None
                 }
             };
             if jwt_verify && key.is_none() {
                 warnings.push(format!("issuer '{issuer}': jwtTrust=verifySignature but no key; its tokens are treated as unidentified"));
             }
-            let uc = if p.user_claims.is_empty() { default_user_claims.clone() } else { p.user_claims };
-            let ac = if p.agent_claims.is_empty() { default_agent_claims.clone() } else { p.agent_claims };
-            profiles.push(Profile { issuer, alias, user_claims: uc, agent_claims: ac, key });
+            let uc = if p.user_claims.is_empty() {
+                default_user_claims.clone()
+            } else {
+                p.user_claims
+            };
+            let ac = if p.agent_claims.is_empty() {
+                default_agent_claims.clone()
+            } else {
+                p.agent_claims
+            };
+            profiles.push(Profile {
+                issuer,
+                alias,
+                user_claims: uc,
+                agent_claims: ac,
+                key,
+            });
         }
 
         let mut static_rules = RuleSet::default();
@@ -241,14 +272,25 @@ impl Settings {
                 warnings.push(format!("more than {MAX_STATIC_ENTRIES} static entries; use the registry. Extra entries ignored"));
                 break;
             }
-            match Entry::parse(&e.user, &e.agents, &e.tools, e.until.as_deref(), e.reason, e.incident, Source::Static, ci) {
+            match Entry::parse(
+                &e.user,
+                &e.agents,
+                &e.tools,
+                e.until.as_deref(),
+                e.reason,
+                e.incident,
+                Source::Static,
+                ci,
+            ) {
                 Ok((entry, warn)) => {
                     let entry = entry.with_except(&e.except_agents);
                     if let Some(w) = warn {
                         warnings.push(w);
                     }
                     if !entry.active_at(now) {
-                        warnings.push(format!("static entry #{i} already expired (kept, inactive)"));
+                        warnings.push(format!(
+                            "static entry #{i} already expired (kept, inactive)"
+                        ));
                     }
                     static_rules.insert(entry); // expiry is evaluated per request
                 }
@@ -259,7 +301,10 @@ impl Settings {
         let trusted_user_header = non_empty(r.trusted_user_header).map(|h| h.to_ascii_lowercase());
         let trusted_header_clients = strings(r.trusted_header_client_ids, &[]);
         if trusted_user_header.is_some() && trusted_header_clients.is_empty() {
-            warnings.push("trustedUserHeader set but trustedHeaderClientIds empty: header is never trusted".into());
+            warnings.push(
+                "trustedUserHeader set but trustedHeaderClientIds empty: header is never trusted"
+                    .into(),
+            );
         }
         if sources.contains(&IdSource::Header) && trusted_user_header.is_none() {
             warnings.push("identity source 'header' without trustedUserHeader: ignored".into());
@@ -283,7 +328,9 @@ impl Settings {
 
         let mut deny_status = r.deny_status.unwrap_or(403);
         if !(400..=599).contains(&deny_status) {
-            warnings.push(format!("denyStatus {deny_status} outside 400..599; using 403"));
+            warnings.push(format!(
+                "denyStatus {deny_status} outside 400..599; using 403"
+            ));
             deny_status = 403;
         }
         let mut message = non_empty(r.message).unwrap_or_else(|| {
@@ -325,7 +372,9 @@ impl Settings {
         Settings {
             enforce: r.mode != "monitor",
             sources,
-            jwt_header: non_empty(r.jwt_header).unwrap_or_else(|| "authorization".into()).to_ascii_lowercase(),
+            jwt_header: non_empty(r.jwt_header)
+                .unwrap_or_else(|| "authorization".into())
+                .to_ascii_lowercase(),
             jwt_verify,
             profiles,
             allow_unknown_issuers: r.allow_unknown_issuers.unwrap_or(false),
@@ -337,8 +386,15 @@ impl Settings {
             deny_unidentified: r.unidentified_action.as_deref() == Some("deny"),
             deny_untrusted_token: r.untrusted_token_action.as_deref() != Some("allow"),
             static_rules,
-            never_auto: strings(r.never_auto_quarantine, &[]).iter().map(|k| norm_key(k, ci)).collect(),
-            protected_agents: strings(r.protected_agents, &[]).iter().map(|a| norm_id(a, true)).filter(|a| !a.is_empty()).collect(),
+            never_auto: strings(r.never_auto_quarantine, &[])
+                .iter()
+                .map(|k| norm_key(k, ci))
+                .collect(),
+            protected_agents: strings(r.protected_agents, &[])
+                .iter()
+                .map(|a| norm_id(a, true))
+                .filter(|a| !a.is_empty())
+                .collect(),
             registry_path: non_empty(r.registry_path).unwrap_or_else(|| "/quarantine".into()),
             registry_authorization: non_empty(r.registry_authorization),
             registry_poll_s: r.registry_poll_seconds.unwrap_or(15).clamp(5, 3_600),

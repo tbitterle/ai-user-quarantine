@@ -66,8 +66,10 @@ pub fn decode_unverified(token: &str) -> Option<(Value, Value)> {
     if parts.next().is_some() {
         return None; // JWE / garbage
     }
-    let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(h.trim_end_matches('=')).ok()?).ok()?;
-    let payload: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).ok()?).ok()?;
+    let header: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(h.trim_end_matches('=')).ok()?).ok()?;
+    let payload: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).ok()?).ok()?;
     (header.is_object() && payload.is_object()).then_some((header, payload))
 }
 
@@ -87,20 +89,36 @@ pub fn time_valid(claims: &Value, now: i64) -> bool {
 }
 
 /// Build an identity from (validated) claims.
-pub fn from_claims(s: &Settings, claims: &Value, source: &'static str) -> Result<Identity, &'static str> {
-    let iss = claims.get("iss").and_then(Value::as_str).unwrap_or_default();
+pub fn from_claims(
+    s: &Settings,
+    claims: &Value,
+    source: &'static str,
+) -> Result<Identity, &'static str> {
+    let iss = claims
+        .get("iss")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let (alias, user_claims, agent_claims) = match s.profile_for(iss) {
         Some(p) => (p.alias.clone(), &p.user_claims, &p.agent_claims),
-        None if s.allow_unknown_issuers && !iss.is_empty() => {
-            (norm_id(iss, true), &s.default_user_claims, &s.default_agent_claims)
-        }
+        None if s.allow_unknown_issuers && !iss.is_empty() => (
+            norm_id(iss, true),
+            &s.default_user_claims,
+            &s.default_agent_claims,
+        ),
         None if s.profiles.is_empty() && iss.is_empty() => {
             // No profiles and no iss (e.g. opaque-token introspection properties): local alias.
-            ("local".to_string(), &s.default_user_claims, &s.default_agent_claims)
+            (
+                "local".to_string(),
+                &s.default_user_claims,
+                &s.default_agent_claims,
+            )
         }
         None => return Err("unknown_issuer"),
     };
-    let raw = user_claims.iter().find_map(|c| claim(claims, c)).ok_or("no_user_claim")?;
+    let raw = user_claims
+        .iter()
+        .find_map(|c| claim(claims, c))
+        .ok_or("no_user_claim")?;
     let id = norm_id(&raw, s.case_insensitive);
     if id.is_empty() {
         return Err("invalid_user_claim");
@@ -114,7 +132,13 @@ pub fn from_claims(s: &Settings, claims: &Value, source: &'static str) -> Result
             }
         }
     }
-    Ok(Identity { key: format!("{alias}|{id}"), alias, id, agents, source })
+    Ok(Identity {
+        key: format!("{alias}|{id}"),
+        alias,
+        id,
+        agents,
+        source,
+    })
 }
 
 /// Is an unverified token bound to the authentication a preceding policy established?
@@ -125,17 +149,25 @@ pub fn bound_to_auth(claims: &Value, principal: Option<&str>, client_id: Option<
         .iter()
         .filter_map(|c| claim(claims, c))
         .collect();
-    let hit = |x: Option<&str>| x.map_or(false, |x| !x.is_empty() && vals.iter().any(|v| v == x));
+    let hit = |x: Option<&str>| x.is_some_and(|x| !x.is_empty() && vals.iter().any(|v| v == x));
     hit(principal) || hit(client_id)
 }
 
 /// Trusted header identity ('hdr|<value>'), only for allow-listed authenticated clients.
 /// `client_ids`: the authenticated client id plus the client-identifying claims (azp/appid/client_id/cid)
 /// of a token that a preceding authentication policy already verified. Never unverified token claims.
-pub fn from_header(s: &Settings, value: &str, client_ids: &[String]) -> Result<Identity, &'static str> {
+pub fn from_header(
+    s: &Settings,
+    value: &str,
+    client_ids: &[String],
+) -> Result<Identity, &'static str> {
     let cid = client_ids
         .iter()
-        .find(|c| s.trusted_header_clients.iter().any(|t| t == *c || t.eq_ignore_ascii_case(c)))
+        .find(|c| {
+            s.trusted_header_clients
+                .iter()
+                .any(|t| t == *c || t.eq_ignore_ascii_case(c))
+        })
         .ok_or("header_untrusted_client")?;
     let id = norm_id(value, s.case_insensitive);
     if id.is_empty() {

@@ -24,9 +24,6 @@ impl Proto {
             Proto::Http => "http",
         }
     }
-    pub fn is_rpc(&self) -> bool {
-        matches!(self, Proto::Mcp | Proto::A2a)
-    }
 }
 
 pub struct ReqView<'a> {
@@ -39,8 +36,17 @@ pub struct ReqView<'a> {
 
 /// Classify a JSON-RPC method name: MCP, A2A v0.3 (slash style) or A2A v1.0 (PascalCase).
 pub fn proto_of_rpc_method(m: &str) -> Option<Proto> {
-    const MCP_PREFIX: [&str; 9] =
-        ["tools/", "resources/", "prompts/", "notifications/", "completion/", "logging/", "sampling/", "elicitation/", "roots/"];
+    const MCP_PREFIX: [&str; 9] = [
+        "tools/",
+        "resources/",
+        "prompts/",
+        "notifications/",
+        "completion/",
+        "logging/",
+        "sampling/",
+        "elicitation/",
+        "roots/",
+    ];
     const A2A_V1: [&str; 11] = [
         "SendMessage",
         "SendStreamingMessage",
@@ -56,7 +62,11 @@ pub fn proto_of_rpc_method(m: &str) -> Option<Proto> {
     ];
     if m == "initialize" || m == "ping" || MCP_PREFIX.iter().any(|p| m.starts_with(p)) {
         Some(Proto::Mcp)
-    } else if m.starts_with("message/") || m.starts_with("tasks/") || m.starts_with("agent/") || A2A_V1.contains(&m) {
+    } else if m.starts_with("message/")
+        || m.starts_with("tasks/")
+        || m.starts_with("agent/")
+        || A2A_V1.contains(&m)
+    {
         Some(Proto::A2a)
     } else {
         None
@@ -66,8 +76,19 @@ pub fn proto_of_rpc_method(m: &str) -> Option<Proto> {
 /// Decide from headers alone whether a bounded JSON-RPC body peek is worth it (Tommaso #2/#3):
 /// only POST, only JSON, never a declared Content-Length over the cap, never for LLM paths.
 /// Uploads, non-JSON and LLM traffic stay on the headers-only path.
-pub fn should_peek(configured: &str, rpc_aware: bool, method: &str, ctype: &str, content_length: Option<usize>, path: &str, cap: usize) -> bool {
-    if !rpc_aware || !method.eq_ignore_ascii_case("POST") || !ctype.to_ascii_lowercase().contains("json") {
+pub fn should_peek(
+    configured: &str,
+    rpc_aware: bool,
+    method: &str,
+    ctype: &str,
+    content_length: Option<usize>,
+    path: &str,
+    cap: usize,
+) -> bool {
+    if !rpc_aware
+        || !method.eq_ignore_ascii_case("POST")
+        || !ctype.to_ascii_lowercase().contains("json")
+    {
         return false;
     }
     // No Content-Length (chunked / HTTP/2) is still peeked: JSON-RPC needs the method, and the
@@ -93,9 +114,17 @@ fn llm_flavour(path: &str) -> Proto {
 }
 
 fn looks_llm(p: &str) -> bool {
-    ["/chat/completions", "/completions", "/responses", "/embeddings", "/v1/messages", ":generatecontent", "/converse"]
-        .iter()
-        .any(|m| p.contains(m))
+    [
+        "/chat/completions",
+        "/completions",
+        "/responses",
+        "/embeddings",
+        "/v1/messages",
+        ":generatecontent",
+        "/converse",
+    ]
+    .iter()
+    .any(|m| p.contains(m))
 }
 
 pub fn detect(configured: &str, r: &ReqView) -> Proto {
@@ -130,7 +159,9 @@ pub fn rpc_id(body: Option<&Value>) -> Value {
 }
 
 pub fn rpc_method(body: Option<&Value>) -> Option<String> {
-    body.and_then(|b| b.get("method")).and_then(Value::as_str).map(|m| crate::util::safe(m, 64))
+    body.and_then(|b| b.get("method"))
+        .and_then(Value::as_str)
+        .map(|m| crate::util::safe(m, 64))
 }
 
 /// MCP tools/call tool name, A2A has none.
@@ -139,7 +170,10 @@ pub fn tool_name(body: Option<&Value>) -> Option<String> {
     if b.get("method").and_then(Value::as_str) != Some("tools/call") {
         return None;
     }
-    b.get("params").and_then(|p| p.get("name")).and_then(Value::as_str).map(|n| crate::util::safe(n, 64))
+    b.get("params")
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .map(|n| crate::util::safe(n, 64))
 }
 
 pub struct Denial {
@@ -149,16 +183,34 @@ pub struct Denial {
 }
 
 pub enum Why<'a> {
-    Quarantined { reference: &'a str, reason: Option<&'a str> },
+    Quarantined {
+        reference: &'a str,
+        reason: Option<&'a str>,
+    },
     Unidentified,
     UntrustedToken,
 }
 
 pub fn deny(s: &Settings, proto: Proto, body: Option<&Value>, why: Why) -> Denial {
     let (title, code, reference, reason) = match why {
-        Why::Quarantined { reference, reason } => ("Access suspended", "user_quarantined", Some(reference), reason),
-        Why::Unidentified => ("User identity required", "user_identity_required", None, None),
-        Why::UntrustedToken => ("User identity not trusted", "user_identity_invalid", None, None),
+        Why::Quarantined { reference, reason } => (
+            "Access suspended",
+            "user_quarantined",
+            Some(reference),
+            reason,
+        ),
+        Why::Unidentified => (
+            "User identity required",
+            "user_identity_required",
+            None,
+            None,
+        ),
+        Why::UntrustedToken => (
+            "User identity not trusted",
+            "user_identity_invalid",
+            None,
+            None,
+        ),
     };
     let message = match code {
         "user_identity_required" => "This AI service requires an identified end user.".to_string(),
@@ -172,9 +224,15 @@ pub fn deny(s: &Settings, proto: Proto, body: Option<&Value>, why: Why) -> Denia
     let (ctype, body) = match proto {
         Proto::Mcp | Proto::A2a if !matches!(body, Some(Value::Array(_))) || body.is_none() => {
             let mut data = json!({ "code": code });
-            if let Some(r) = reference { data["reference"] = json!(r); }
-            if let Some(c) = &contact { data["contact"] = json!(c); }
-            if let Some(r) = reason { data["reason"] = json!(r); }
+            if let Some(r) = reference {
+                data["reference"] = json!(r);
+            }
+            if let Some(c) = &contact {
+                data["contact"] = json!(c);
+            }
+            if let Some(r) = reason {
+                data["reason"] = json!(r);
+            }
             (
                 "application/json",
                 json!({ "jsonrpc": "2.0", "id": rpc_id(body), "error": { "code": -32001, "message": message, "data": data } }),
@@ -182,22 +240,38 @@ pub fn deny(s: &Settings, proto: Proto, body: Option<&Value>, why: Why) -> Denia
         }
         Proto::LlmOpenAi => {
             let mut m = message.clone();
-            if let Some(r) = reference { m = format!("{m} Reference: {r}"); }
-            ("application/json", json!({ "error": { "message": m, "type": "permission_error", "code": code, "param": null } }))
+            if let Some(r) = reference {
+                m = format!("{m} Reference: {r}");
+            }
+            (
+                "application/json",
+                json!({ "error": { "message": m, "type": "permission_error", "code": code, "param": null } }),
+            )
         }
         Proto::LlmAnthropic => {
             let mut m = message.clone();
-            if let Some(r) = reference { m = format!("{m} Reference: {r}"); }
-            ("application/json", json!({ "type": "error", "error": { "type": "permission_error", "message": m } }))
+            if let Some(r) = reference {
+                m = format!("{m} Reference: {r}");
+            }
+            (
+                "application/json",
+                json!({ "type": "error", "error": { "type": "permission_error", "message": m } }),
+            )
         }
         _ => {
             let mut p = json!({
                 "type": format!("urn:ai-user-quarantine:{code}"),
                 "title": title, "status": status, "detail": message, "code": code
             });
-            if let Some(r) = reference { p["reference"] = json!(r); }
-            if let Some(c) = &contact { p["contact"] = json!(c); }
-            if let Some(r) = reason { p["reason"] = json!(r); }
+            if let Some(r) = reference {
+                p["reference"] = json!(r);
+            }
+            if let Some(c) = &contact {
+                p["contact"] = json!(c);
+            }
+            if let Some(r) = reason {
+                p["reason"] = json!(r);
+            }
             ("application/problem+json", p)
         }
     };

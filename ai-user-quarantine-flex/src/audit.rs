@@ -14,7 +14,8 @@ pub const LOG_PREFIX: &str = "[ai-user-quarantine]";
 
 /// 'p:' + first 16 bytes (hex) of HMAC-SHA256(salt, key). Stable across instances with the same salt.
 pub fn pseudonym(salt: &str, key: &str) -> String {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(salt.as_bytes()).expect("hmac accepts any key length");
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(salt.as_bytes())
+        .expect("hmac accepts any key length");
     mac.update(key.as_bytes());
     let out = mac.finalize().into_bytes();
     let hex: String = out.iter().take(16).map(|b| format!("{b:02x}")).collect();

@@ -20,10 +20,19 @@ pub enum StrikeOutcome {
     Over(u32),
 }
 
-pub fn record(prev: Option<StrikeState>, now: i64, window_s: i64, threshold: u32) -> (StrikeState, StrikeOutcome) {
+pub fn record(
+    prev: Option<StrikeState>,
+    now: i64,
+    window_s: i64,
+    threshold: u32,
+) -> (StrikeState, StrikeOutcome) {
     let mut s = match prev {
         Some(p) if now >= p.window_start && now - p.window_start < window_s => p,
-        _ => StrikeState { window_start: now, count: 0, tripped: false },
+        _ => StrikeState {
+            window_start: now,
+            count: 0,
+            tripped: false,
+        },
     };
     s.count = s.count.saturating_add(1);
     if s.count >= threshold {

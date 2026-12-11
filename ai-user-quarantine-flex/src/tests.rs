@@ -842,6 +842,227 @@ fn u71_payload_formats() {
         .contains("entra|u1"));
 }
 
+// ------------------------------------------------- registry audit (Q1) + config (X3/X4)
+fn reg(doc: &str) -> crate::rules::RegistryDoc {
+    parse_registry(doc.as_bytes(), true).unwrap()
+}
+
+fn reg_line(
+    prev: Option<&crate::rules::RegSnapshot>,
+    doc: &crate::rules::RegistryDoc,
+    pseudo: bool,
+) -> Option<String> {
+    let snap = crate::rules::RegSnapshot::of(doc);
+    let c = crate::rules::diff_registry(prev, &snap)?;
+    let p = move |k: &str| {
+        if pseudo {
+            audit::pseudonym("unit-test-salt-0123456789", k)
+        } else {
+            k.to_string()
+        }
+    };
+    let info = audit::LoadInfo {
+        entries: doc.rules.len(),
+        releases: doc.releases.len(),
+        skipped: doc.skipped,
+        version: doc.version.as_deref(),
+        etag: Some("W/\"abc\""),
+    };
+    Some(audit::registry_loaded(Some("api-1".into()), &c, &info, &p).render())
+}
+
+#[test]
+fn u80_registry_loaded_first_change_and_unchanged() {
+    use crate::rules::RegSnapshot;
+    let d1 = reg(
+        r#"{"version":"7","entries":[{"user":"entra|alice"},{"user":"okta|bob","agents":["a"]}],"releases":["entra|carol"]}"#,
+    );
+    // first load is always logged, with pseudonymised users and no clear id
+    let l1 = reg_line(None, &d1, true).expect("first load logged");
+    assert!(l1.contains("\"event\":\"registry_loaded\""));
+    assert!(
+        l1.contains("\"first\":true")
+            && l1.contains("\"addedCount\":2")
+            && l1.contains("\"entries\":2")
+    );
+    assert!(l1.contains("\"version\":\"7\"") && l1.contains("\"etag\""));
+    assert!(l1.contains(&audit::pseudonym(
+        "unit-test-salt-0123456789",
+        "entra|alice"
+    )));
+    assert!(
+        !l1.contains("alice") && !l1.contains("bob") && !l1.contains("carol"),
+        "no clear user ids: {l1}"
+    );
+    // same content again (even with new version + different order) logs NOTHING
+    let snap1 = RegSnapshot::of(&d1);
+    let d1b = reg(
+        r#"{"version":"8","entries":[{"user":"okta|bob","agents":["a"]},{"user":"entra|alice"}],"releases":["entra|carol"]}"#,
+    );
+    assert!(
+        reg_line(Some(&snap1), &d1b, true).is_none(),
+        "unchanged -> no line"
+    );
+    // add one, remove one, change one
+    let d2 = reg(
+        r#"{"entries":[{"user":"entra|alice","agents":["x"]},{"user":"okta|dave"}],"releases":["entra|carol","entra|erin"]}"#,
+    );
+    let l2 = reg_line(Some(&snap1), &d2, true).unwrap();
+    assert!(
+        l2.contains("\"first\":false")
+            && l2.contains("\"addedCount\":1")
+            && l2.contains("\"removedCount\":1")
+            && l2.contains("\"changedCount\":1")
+            && l2.contains("\"newReleasesCount\":1"),
+        "{l2}"
+    );
+    assert!(
+        l2.contains(&audit::pseudonym("unit-test-salt-0123456789", "okta|bob")),
+        "removed user listed pseudonymised"
+    );
+    // pseudonymizeUsers=false shows the key
+    assert!(reg_line(None, &d1, false).unwrap().contains("entra|alice"));
+}
+
+#[test]
+fn u80b_registry_loaded_is_bounded_and_injection_safe() {
+    let mut e = String::new();
+    for i in 0..60 {
+        e.push_str(&format!("{{\"user\":\"entra|u{i}\"}},"));
+    }
+    let d = reg(&format!(
+        "{{\"entries\":[{}{{\"user\":\"entra|x\\n[evil] {{}}\"}}]}}",
+        e
+    ));
+    let l = reg_line(None, &d, false).unwrap();
+    assert!(l.contains("\"addedCount\":61") && l.contains("\"truncated\":true"));
+    assert!(!l.contains('\n'), "one line");
+    assert!(l.matches("entra|u").count() <= audit::MAX_LISTED + 1);
+}
+
+#[test]
+fn u81_registry_rejected_oversize_and_malformed() {
+    let huge = vec![b' '; crate::rules::MAX_REGISTRY_BYTES + 1];
+    let r = parse_registry(&huge, true).unwrap_err();
+    assert_eq!(r.kind, "oversize");
+    let m = parse_registry(b"{not json", true).unwrap_err();
+    assert_eq!(m.kind, "malformed_json");
+    let n = parse_registry(br#"{"items":[]}"#, true).unwrap_err();
+    assert_eq!(n.kind, "no_entries_array");
+    let l = audit::registry_rejected(Some("api-1".into()), &m).render();
+    assert!(
+        l.contains("\"event\":\"registry_rejected\"")
+            && l.contains("\"reason\":\"malformed_json\"")
+    );
+    assert!(l.contains("keeping last known list"));
+    // the document content never reaches the log
+    let secret =
+        parse_registry(br#"{"entries":[{"user":"entra|topsecret"} oops"#, true).unwrap_err();
+    assert!(!audit::registry_rejected(None, &secret)
+        .render()
+        .contains("topsecret"));
+}
+
+#[test]
+fn u82_config_invalid_reports_field_and_reason_never_value() {
+    let s = settings(|r| {
+        r.deny_status = Some(200);
+        r.protocol = Some("soap-secret-value".into());
+        r.strike_status_codes = Some(vec![429, 999]);
+        r.quarantined_users = vec![
+            entry("no-alias-secretuser"),
+            RawEntry {
+                user: "entra|u1".into(),
+                until: Some("next tuesday secretdate".into()),
+                ..Default::default()
+            },
+        ];
+    });
+    let has = |f: &str, why: &str| {
+        s.config_errors
+            .iter()
+            .any(|e| e.field == f && e.reason == why)
+    };
+    assert!(has("denyStatus", "out_of_range"));
+    assert!(has("protocol", "unknown_value"));
+    assert!(has("strikeStatusCodes[]", "out_of_range"));
+    assert!(has("quarantinedUsers[0].user", "invalid_format"));
+    assert!(has("quarantinedUsers[1].until", "invalid_date_time"));
+    let line = audit::config_invalid(&s.config_errors).unwrap().render();
+    assert!(line.contains("\"event\":\"config_invalid\""));
+    for v in [
+        "soap-secret-value",
+        "secretuser",
+        "secretdate",
+        "next tuesday",
+    ] {
+        assert!(!line.contains(v), "value leaked: {v}");
+    }
+    let h = s.config_error_header.as_deref().unwrap();
+    assert!(
+        h.contains("quarantinedUsers[].until") && !h.contains("[1]"),
+        "{h}"
+    );
+    assert!(!h.contains("secret"));
+    // documented fail behaviour still applies: bad until = indefinite block, bad key ignored, 403, auto
+    assert_eq!(s.deny_status, 403);
+    assert_eq!(s.protocol, "auto");
+    assert!(s
+        .static_rules
+        .find("entra|u1", "u1", &[], None, now())
+        .is_some());
+    // clean config: no errors, no header, no line
+    let ok = settings(|_| {});
+    assert!(ok.config_errors.is_empty() && ok.config_error_header.is_none());
+    assert!(audit::config_invalid(&ok.config_errors).is_none());
+}
+
+#[test]
+fn u83_empty_lists_use_documented_defaults() {
+    let s = settings(|r| {
+        r.identity_sources = Some(vec![]);
+        r.default_user_claims = Some(vec![]);
+        r.default_agent_claims = Some(vec![]);
+        r.notify_on = Some(vec![]);
+        r.strike_status_codes = Some(vec![]);
+        r.quarantined_users = vec![];
+    });
+    assert_eq!(
+        s.sources.len(),
+        2,
+        "identitySources [] -> authentication, jwt"
+    );
+    assert_eq!(s.default_user_claims, vec!["oid", "sub"]);
+    assert_eq!(
+        s.default_agent_claims,
+        vec!["act.sub", "azp", "appid", "client_id", "cid"]
+    );
+    assert_eq!(
+        s.notify.on,
+        vec!["blocked", "autoQuarantine", "registryStale"]
+    );
+    assert!(
+        !s.strikes.enabled(),
+        "strikeStatusCodes [] stays meaningful: counting off"
+    );
+    assert_eq!(
+        s.static_rules.len(),
+        0,
+        "quarantinedUsers [] stays meaningful: none"
+    );
+    assert!(
+        s.config_errors.is_empty(),
+        "an empty list is the documented default, not an error"
+    );
+    // a list of only unknown identity sources IS an error and still falls back
+    let bad = settings(|r| r.identity_sources = Some(vec!["bogus".into()]));
+    assert_eq!(bad.sources.len(), 2);
+    assert!(bad
+        .config_errors
+        .iter()
+        .any(|e| e.field == "identitySources"));
+}
+
 // ===================================================================== W-tests
 mod wiring {
     use std::rc::Rc;
@@ -1308,6 +1529,41 @@ mod wiring {
             &be,
         );
         assert_eq!(t.request(get(&tok_a("good-user", "a"))).status_code(), 403);
+    }
+
+    #[test]
+    fn w20_config_error_header_on_pass_and_deny_only_when_invalid() {
+        let be = backend(200);
+        // clean config: no header anywhere
+        let mut t = tester(cfg(json!({"auditMode": "all"})), &be);
+        let ok = t.request(get(&tok_a("good-user", "agent-a")));
+        assert_eq!(ok.status_code(), 200);
+        assert!(ok.header("x-p4a-config-error").is_none());
+        // invalid value: header (field names only) on forwarded and denied responses, fail behaviour applies
+        let be2 = backend(200);
+        let mut t2 = tester(
+            cfg(json!({"denyStatus": 200, "protocol": "bogus-value"})),
+            &be2,
+        );
+        let pass = t2.request(get(&tok_a("good-user", "agent-a")));
+        assert_eq!(pass.status_code(), 200);
+        let h = pass
+            .header("x-p4a-config-error")
+            .expect("header on forwarded response");
+        assert!(
+            h.contains("denyStatus") && h.contains("protocol") && !h.contains("bogus"),
+            "{h}"
+        );
+        let deny = t2.request(get(&tok_a("bad-user", "agent-a")));
+        assert_eq!(
+            deny.status_code(),
+            403,
+            "invalid denyStatus falls back to 403"
+        );
+        assert!(
+            deny.header("x-p4a-config-error").is_some(),
+            "header on denial"
+        );
     }
 
     #[test]

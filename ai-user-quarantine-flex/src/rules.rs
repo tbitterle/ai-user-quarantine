@@ -1,11 +1,12 @@
 // Copyright 2026 The ai-user-quarantine authors. Licensed under Apache-2.0.
 //! Quarantine entries, O(1) indexed lookup, registry document parsing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::util::{norm_id, norm_key, safe};
 
@@ -210,22 +211,50 @@ pub struct RegistryDoc {
     pub rules: RuleSet,
     pub releases: Vec<String>,
     pub skipped: usize,
+    /// Optional `version` field of the document (informational, never a change trigger).
+    pub version: Option<String>,
+    /// user key -> fingerprint of that user's entries (for change detection, no entry content kept).
+    pub index: BTreeMap<String, u64>,
+}
+
+/// Why a registry document was refused (the last known list stays in force).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryReject {
+    /// `oversize`, `malformed_json` or `no_entries_array`.
+    pub kind: &'static str,
+    pub detail: String,
+}
+
+impl std::fmt::Display for RegistryReject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind, self.detail)
+    }
+}
+
+fn fingerprint(s: &str) -> u64 {
+    let h = Sha256::digest(s.as_bytes());
+    u64::from_be_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]])
 }
 
 /// Parse the registry document. A malformed document is an error (caller keeps last-known-good).
-pub fn parse_registry(bytes: &[u8], ci: bool) -> Result<RegistryDoc, String> {
+pub fn parse_registry(bytes: &[u8], ci: bool) -> Result<RegistryDoc, RegistryReject> {
     if bytes.len() > MAX_REGISTRY_BYTES {
-        return Err(format!(
-            "registry document too large ({} bytes)",
-            bytes.len()
-        ));
+        return Err(RegistryReject {
+            kind: "oversize",
+            detail: format!("{} bytes, limit {MAX_REGISTRY_BYTES}", bytes.len()),
+        });
     }
-    let v: Value =
-        serde_json::from_slice(bytes).map_err(|e| format!("registry JSON invalid: {e}"))?;
+    let v: Value = serde_json::from_slice(bytes).map_err(|e| RegistryReject {
+        kind: "malformed_json",
+        detail: safe(&e.to_string(), 120),
+    })?;
     let entries = v
         .get("entries")
         .and_then(Value::as_array)
-        .ok_or("registry document has no 'entries' array")?;
+        .ok_or_else(|| RegistryReject {
+            kind: "no_entries_array",
+            detail: "document has no 'entries' array".into(),
+        })?;
     let mut doc = RegistryDoc::default();
     for (i, e) in entries.iter().enumerate() {
         if i >= MAX_REGISTRY_ENTRIES {
@@ -277,7 +306,13 @@ pub fn parse_registry(bytes: &[u8], ci: bool) -> Result<RegistryDoc, String> {
             Source::Registry,
             ci,
         ) {
-            Ok((entry, _)) => doc.rules.insert(entry.with_except(&except)),
+            Ok((entry, _)) => {
+                let entry = entry.with_except(&except);
+                let fp = serde_json::to_string(&entry).unwrap_or_default();
+                let slot = doc.index.entry(entry.user.clone()).or_insert(0);
+                *slot ^= fingerprint(&fp); // order-independent per user
+                doc.rules.insert(entry);
+            }
             Err(_) => doc.skipped += 1,
         }
     }
@@ -290,7 +325,100 @@ pub fn parse_registry(bytes: &[u8], ci: bool) -> Result<RegistryDoc, String> {
             .filter(|k| k.contains('|'))
             .collect();
     }
+    doc.version = v
+        .get("version")
+        .and_then(|x| match x {
+            Value::String(t) => Some(safe(t, 64)),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .filter(|t| !t.is_empty());
     Ok(doc)
+}
+
+/// What the gateway knew about the registry after the last successful load.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegSnapshot {
+    pub index: BTreeMap<String, u64>,
+    pub releases: BTreeSet<String>,
+}
+
+impl RegSnapshot {
+    pub fn of(doc: &RegistryDoc) -> RegSnapshot {
+        RegSnapshot {
+            index: doc.index.clone(),
+            releases: doc.releases.iter().cloned().collect(),
+        }
+    }
+}
+
+impl RegSnapshot {
+    /// Stable signature, used to log a change once per policy instance instead of once per worker.
+    pub fn signature(&self) -> String {
+        let mut h = Sha256::new();
+        for (k, v) in &self.index {
+            h.update(k.as_bytes());
+            h.update(v.to_be_bytes());
+        }
+        h.update(b"|releases|");
+        for r in &self.releases {
+            h.update(r.as_bytes());
+            h.update([0u8]);
+        }
+        h.finalize()
+            .iter()
+            .take(12)
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+}
+
+/// Difference between two registry loads (user keys, not yet pseudonymised).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegChange {
+    pub first: bool,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+    pub new_releases: Vec<String>,
+}
+
+/// `None` when nothing changed (nothing is logged). The first load always counts as a change.
+/// `version` / `ETag` never trigger on their own (a server may rotate them without a content change).
+pub fn diff_registry(prev: Option<&RegSnapshot>, next: &RegSnapshot) -> Option<RegChange> {
+    let Some(prev) = prev else {
+        return Some(RegChange {
+            first: true,
+            added: next.index.keys().cloned().collect(),
+            new_releases: next.releases.iter().cloned().collect(),
+            ..Default::default()
+        });
+    };
+    if prev == next {
+        return None;
+    }
+    Some(RegChange {
+        first: false,
+        added: next
+            .index
+            .keys()
+            .filter(|k| !prev.index.contains_key(*k))
+            .cloned()
+            .collect(),
+        removed: prev
+            .index
+            .keys()
+            .filter(|k| !next.index.contains_key(*k))
+            .cloned()
+            .collect(),
+        changed: next
+            .index
+            .iter()
+            .filter(|(k, v)| prev.index.get(*k).is_some_and(|p| p != *v))
+            .map(|(k, _)| k.clone())
+            .collect(),
+        new_releases: next.releases.difference(&prev.releases).cloned().collect(),
+    })
 }
 
 /// Stored in the gateway-local shared data store for automatic quarantines.

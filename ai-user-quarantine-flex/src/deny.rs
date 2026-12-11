@@ -276,14 +276,18 @@ pub fn deny(s: &Settings, proto: Proto, body: Option<&Value>, why: Why) -> Denia
         }
     };
     let bytes = body.to_string().into_bytes();
+    let mut headers = vec![
+        ("content-type".into(), ctype.into()),
+        ("cache-control".into(), "no-store".into()),
+        ("x-content-type-options".into(), "nosniff".into()),
+        ("content-length".into(), bytes.len().to_string()),
+    ];
+    if let Some(v) = &s.config_error_header {
+        headers.push((crate::CONFIG_ERROR_HEADER.into(), v.clone()));
+    }
     Denial {
         status,
-        headers: vec![
-            ("content-type".into(), ctype.into()),
-            ("cache-control".into(), "no-store".into()),
-            ("x-content-type-options".into(), "nosniff".into()),
-            ("content-length".into(), bytes.len().to_string()),
-        ],
+        headers,
         body: bytes,
     }
 }

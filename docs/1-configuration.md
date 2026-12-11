@@ -54,7 +54,15 @@ No tokens are minted or cached by the policy; no IdP is called (signatures are v
 - Minimum Flex / Omni Gateway runtime **1.12.1** (PDK 1.10). Tested on 1.14.4.
 - Strike counters and auto-quarantines use `LocalDataStorage`: per replica, shared by the API instances on that replica. Remote DataStorage is not used. With N replicas, a user may need up to N × `strikeThreshold` strikes; write cluster-wide blocks to the registry.
 
-Invalid configuration never crashes the gateway. The policy falls back to safe defaults and logs a warning.
+Invalid configuration never crashes the gateway. The policy falls back to safe defaults, logs a warning and one `config_invalid` line (field + reason code, never the value), and adds `x-p4a-config-error: <field names>` to responses. The form enforces the schema constraints (patterns, minimum/maximum, enums, list minimums); the code checks the same values again, plus dates (the form does not validate `date-time`): an unreadable `quarantinedUsers[].until` keeps the user quarantined indefinitely.
+
+The Platform API enforces the same schema constraints: an out-of-range number, a wrong enum value or a date that does not match the RFC 3339 pattern is rejected with a 400 `PolicyValidationError` when the policy is applied. The code checks stay as a backstop (for example a date that matches the pattern but does not exist, such as month 13).
+
+## Empty lists
+Where an empty list has no useful meaning it is treated as the documented default: `identitySources` (`[authentication, jwt]`), `defaultUserClaims` (`[oid, sub]`), `defaultAgentClaims`, `notifyOn` (`[blocked, autoQuarantine, registryStale]`; to send no webhook, leave `notifyService` empty). Where empty is meaningful it stays empty: `quarantinedUsers`, `issuerProfiles`, `neverAutoQuarantine`, `protectedAgents`, `trustedHeaderClientIds`, `strikeStatusCodes` (strike counting off).
+
+## Registry document and audit lines
+Registry JSON: `{"version": "<optional>", "entries": [...], "releases": [...]}`. `version` is only shown in the `registry_loaded` audit line. `registry_loaded` / `registry_rejected` are described in the FAQ.
 
 ## Notes for managed gateways
 - JWT Validation 0.12.x in front: `signingKeyLength` must be an integer, `textKey` must be without the `BEGIN/END` lines, and unused fields keep their default expressions.

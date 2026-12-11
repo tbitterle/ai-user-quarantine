@@ -56,15 +56,22 @@ use crate::settings::{AuditMode, IdSource, Raw, RawEntry, RawProfile, Settings};
 use crate::strikes::{StrikeOutcome, StrikeState};
 use crate::util::{norm_id, path_only};
 
+pub(crate) const CONFIG_ERROR_HEADER: &str = "x-p4a-config-error";
 const MAX_RPC_BODY: usize = 256 * 1024;
 const MAX_NOTIFY_PER_TICK: usize = 20;
 
 pub(crate) struct Shared {
     s: Settings,
     api: Option<String>,
+    /// Name of this policy binding: scopes the once-per-instance registry log claim.
+    policy_name: String,
     api_ids: Vec<String>,
     registry: RefCell<RuleSet>,
     registry_ok_at: Cell<Option<i64>>,
+    /// What the last successful registry load contained (change detection for the audit line).
+    registry_snap: RefCell<Option<rules::RegSnapshot>>,
+    /// Signature of the last refused document (log each distinct problem once, not every poll).
+    registry_rejected: RefCell<Option<String>>,
     started_at: i64,
     outbox: RefCell<Outbox>,
     verifiers: Vec<(String, SignatureValidator)>,
@@ -581,11 +588,18 @@ async fn response_filter(
         return;
     };
     let s = &sh.s;
-    let Some(id) = ctx.id.clone() else { return };
-    if !s.strikes.enabled() && s.audit != AuditMode::All {
+    let active = ctx.id.is_some() && (s.strikes.enabled() || s.audit == AuditMode::All);
+    if s.config_error_header.is_none() && !active {
         return;
     }
     let hs = state.into_headers_state().await;
+    if let Some(v) = s.config_error_header.as_deref() {
+        hs.handler().set_header(CONFIG_ERROR_HEADER, v);
+    }
+    let Some(id) = ctx.id.clone() else { return };
+    if !active {
+        return;
+    }
     let status = hs.status_code();
     let h = hs.handler();
     let now = now_of(timer).timestamp();
@@ -729,8 +743,18 @@ async fn poll_registry(
         .timeout(Duration::from_secs(5))
         .get()
         .await;
+    let mut etag: Option<String> = None;
     let result: Result<rules::RegistryDoc, String> = match res {
-        Ok(r) if r.status_code() == 200 => rules::parse_registry(r.body(), sh.s.case_insensitive),
+        Ok(r) if r.status_code() == 200 => {
+            etag = r.header("etag").map(|v| util::safe(v, 64));
+            match rules::parse_registry(r.body(), sh.s.case_insensitive) {
+                Ok(doc) => Ok(doc),
+                Err(rej) => {
+                    registry_rejected(sh, store, &rej).await;
+                    Err(rej.to_string())
+                }
+            }
+        }
         Ok(r) => Err(format!("registry HTTP {}", r.status_code())),
         Err(e) => Err(format!("registry call failed: {e:?}")),
     };
@@ -740,8 +764,36 @@ async fn poll_registry(
             for k in &doc.releases {
                 let _ = store.delete(&format!("auto:{k}")).await;
             }
+            let snap = rules::RegSnapshot::of(&doc);
+            let change = rules::diff_registry(sh.registry_snap.borrow().as_ref(), &snap);
             *sh.registry.borrow_mut() = doc.rules;
+            let sig = snap.signature();
+            *sh.registry_snap.borrow_mut() = Some(snap);
             sh.registry_ok_at.set(Some(now));
+            *sh.registry_rejected.borrow_mut() = None;
+            let _ = store.delete(&reg_key(sh, "rej")).await;
+            let first_to_log = match change {
+                Some(_) => claim_once(store, &reg_key(sh, "sig"), &sig).await,
+                None => false,
+            };
+            if let Some(c) = change.filter(|_| first_to_log) {
+                // The first worker to see this content claims it: one line per policy instance.
+                let p = |k: &str| {
+                    if sh.s.pseudonymize {
+                        audit::pseudonym(&sh.s.salt, k)
+                    } else {
+                        k.to_string()
+                    }
+                };
+                let info = audit::LoadInfo {
+                    entries: n,
+                    releases: doc.releases.len(),
+                    skipped: doc.skipped,
+                    version: doc.version.as_deref(),
+                    etag: etag.as_deref(),
+                };
+                emit(sh, audit::registry_loaded(sh.api.clone(), &c, &info, &p));
+            }
             logger::debug!(
                 "[ai-user-quarantine] registry refreshed: {n} entries, {} releases, {} skipped",
                 doc.releases.len(),
@@ -778,6 +830,33 @@ async fn poll_registry(
                 logger::warn!("[ai-user-quarantine] {e} (stale {stale}s, keeping last known list)");
             }
         }
+    }
+}
+
+fn reg_key(sh: &Shared, what: &str) -> String {
+    format!("reg:{what}:{}", sh.policy_name)
+}
+
+/// True when this worker is the first to record `sig` under `key`, so exactly one worker logs it.
+async fn claim_once(store: &LocalDataStorage, key: &str, sig: &str) -> bool {
+    match store.get::<String>(key).await {
+        Ok(Some((v, _))) if v == sig => false,
+        _ => store
+            .store(key, &StoreMode::Always, &sig.to_string())
+            .await
+            .is_ok(),
+    }
+}
+
+async fn registry_rejected(sh: &Shared, store: &LocalDataStorage, rej: &rules::RegistryReject) {
+    let sig = format!("{}:{}", rej.kind, rej.detail);
+    if sh.registry_rejected.borrow().as_deref() == Some(sig.as_str()) {
+        return; // same problem as the previous poll: logged once, not every poll
+    }
+    *sh.registry_rejected.borrow_mut() = Some(sig.clone());
+    if claim_once(store, &reg_key(sh, "rej"), &sig).await {
+        let l = audit::registry_rejected(sh.api.clone(), rej);
+        logger::error!("{}", l.render());
     }
 }
 
@@ -968,6 +1047,9 @@ async fn configure(
     for w in &settings.warnings {
         logger::warn!("[ai-user-quarantine] config: {w}");
     }
+    if let Some(l) = audit::config_invalid(&settings.config_errors) {
+        logger::warn!("{}", l.render());
+    }
     let api = metadata
         .api_metadata
         .name
@@ -997,9 +1079,12 @@ async fn configure(
     let sh = Rc::new(Shared {
         s: settings,
         api,
+        policy_name: metadata.policy_metadata.policy_name.clone(),
         api_ids,
         registry: RefCell::new(RuleSet::default()),
         registry_ok_at: Cell::new(None),
+        registry_snap: RefCell::new(None),
+        registry_rejected: RefCell::new(None),
         started_at: now.timestamp(),
         outbox: RefCell::new(Outbox::default()),
         verifiers,

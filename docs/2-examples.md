@@ -38,8 +38,12 @@ Use Entra `oid`, not the UPN/email: it never changes and isn't reused.
 ```
 Registry document:
 ```json
-{"entries": [{"user": "entra|<oid>", "incident": "SOAR-77", "until": "2026-12-31T00:00:00Z"}],
+{"version": "2026-12-11-1", "entries": [{"user": "entra|<oid>", "incident": "SOAR-77", "until": "2026-12-31T00:00:00Z"}],
  "releases": ["okta|00u9abc"]}
+```
+Each change of this document writes one audit line (users pseudonymised; an unchanged document writes nothing):
+```
+[ai-user-quarantine] {"v":"uq.v1","event":"registry_loaded","api":"...","data":{"first":false,"version":"2026-12-11-1","entries":1,"releases":1,"addedCount":1,"removedCount":0,"changedCount":0,"added":["p:3f9c..."],"truncated":false}}
 ```
 `releases` clears strike-based auto-quarantines for those users on every replica that polls. If the registry is down, the last known list stays enforced, and after `registryMaxStaleSeconds` a `registryStale` event is sent.
 

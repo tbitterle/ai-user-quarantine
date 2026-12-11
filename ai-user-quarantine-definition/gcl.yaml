@@ -30,7 +30,8 @@ spec:
         wins. 'authentication' = claims/principal set by a preceding
         authentication policy (JWT Validation, OpenID Connect, ...).
         'jwt' = bearer token in jwtHeader (see jwtTrust). 'header' = a trusted
-        user header forwarded by an agent (see trustedUserHeader).
+        user header forwarded by an agent (see trustedUserHeader). An empty list
+        means the default [authentication, jwt].
       items:
         type: string
         enum: [authentication, jwt, header]
@@ -95,13 +96,13 @@ spec:
       default: false
     defaultUserClaims:
       type: array
-      description: User claim paths when a profile has none (or for unknown issuers).
+      description: User claim paths when a profile has none (or for unknown issuers). An empty list means the default [oid, sub].
       items:
         type: string
       default: [oid, sub]
     defaultAgentClaims:
       type: array
-      description: Agent claim paths when a profile has none.
+      description: Agent claim paths when a profile has none. An empty list means the default.
       items:
         type: string
       default: [act.sub, azp, appid, client_id, cid]
@@ -153,7 +154,9 @@ spec:
             type: string
             description: >-
               '<alias>|<id>' (recommended), '*|<id>' for any issuer, or
-              'hdr|<id>' for the trusted header.
+              'hdr|<id>' for the trusted header. Must contain a '|' with text
+              on both sides; anything else is ignored and reported as config_invalid.
+            pattern: '^[^|]+\|.+$'
           agents:
             type: array
             description: >-
@@ -179,7 +182,12 @@ spec:
               type: string
           until:
             type: string
-            description: Optional RFC 3339 end of the quarantine (auto-release).
+            description: >-
+              Optional RFC 3339 end of the quarantine (auto-release), e.g.
+              2026-12-31T23:59:00Z. The form checks the shape; an unreadable date
+              is also caught in code: the entry stays quarantined indefinitely and a
+              config_invalid line is logged.
+            pattern: '^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
           reason:
             type: string
             description: Internal reason (logged; shown to the user only if showReason).
@@ -229,12 +237,14 @@ spec:
       description: How often the registry is polled, in seconds (background task, never on the request path).
       type: integer
       minimum: 5
+      maximum: 3600
       default: 15
     registryMaxStaleSeconds:
       type: integer
       description: >-
         After this many seconds without a successful poll, log an error event
         each poll. The last known good list keeps being enforced (fail static).
+      minimum: 0
       default: 300
     # ------------------------------------------------------------- strikes
     strikeStatusCodes:
@@ -244,6 +254,8 @@ spec:
         (e.g. 400 guardrail block, 403 rogue/kill, 429). Empty = off.
       items:
         type: integer
+        minimum: 100
+        maximum: 599
       default: []
     strikeHeader:
       type: string
@@ -253,11 +265,13 @@ spec:
       description: Number of strikes per user (and agent, see autoQuarantineScope) within strikeWindowSeconds that trips the threshold.
       type: integer
       minimum: 1
+      maximum: 1000000
       default: 5
     strikeWindowSeconds:
       description: Length of the fixed strike-counting window, in seconds.
       type: integer
       minimum: 10
+      maximum: 604800
       default: 600
     autoQuarantineSeconds:
       type: integer
@@ -265,6 +279,7 @@ spec:
         0 = notify only (recommended default: human decides). >0 = quarantine
         the user for this many seconds when the threshold is reached.
       minimum: 0
+      maximum: 7776000
       default: 0
     autoQuarantineScope:
       type: string
@@ -286,7 +301,9 @@ spec:
       default: true
     denyStatus:
       type: integer
-      description: HTTP status for denials.
+      description: HTTP status for denials (400 to 599). Other values fall back to 403 and are reported as config_invalid.
+      minimum: 400
+      maximum: 599
       default: 403
     message:
       description: Neutral text shown to a quarantined user in the denial.
@@ -342,7 +359,10 @@ spec:
         "@characteristics":
           - security:sensitive
     notifyOn:
-      description: Event kinds that send a webhook.
+      description: >-
+        Event kinds that send a webhook. An empty list means the default
+        (blocked, autoQuarantine, registryStale); to send nothing, leave
+        notifyService empty.
       type: array
       items:
         type: string
@@ -358,6 +378,7 @@ spec:
       type: integer
       description: Same user + event is notified at most once per window (per gateway worker).
       minimum: 0
+      maximum: 86400
       default: 300
   required:
     - mode

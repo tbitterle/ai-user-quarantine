@@ -51,6 +51,8 @@ pub struct Line {
     pub trace: Option<String>,
     pub mode: Option<&'static str>,
     pub detail: Option<String>,
+    /// Structured payload for non-request events (registry_loaded, config_invalid).
+    pub data: Option<Value>,
 }
 
 impl Line {
@@ -78,6 +80,7 @@ impl Line {
             "trace": s(&self.trace, 128),
             "mode": self.mode,
             "detail": s(&self.detail, 200),
+            "data": self.data,
         });
         if let Some(m) = o.as_object_mut() {
             m.retain(|_, v| !v.is_null());
@@ -89,4 +92,96 @@ impl Line {
     pub fn render(&self) -> String {
         format!("{LOG_PREFIX} {}", self.to_json())
     }
+}
+
+/// Max users listed per bucket in a `registry_loaded` line (the counts are always exact).
+pub const MAX_LISTED: usize = 20;
+
+fn listed(keys: &[String], p: &dyn Fn(&str) -> String) -> Vec<String> {
+    keys.iter().take(MAX_LISTED).map(|k| p(k)).collect()
+}
+
+/// Facts about the loaded registry document.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoadInfo<'a> {
+    pub entries: usize,
+    pub releases: usize,
+    pub skipped: usize,
+    pub version: Option<&'a str>,
+    pub etag: Option<&'a str>,
+}
+
+/// Audit line for an applied registry change. `p` pseudonymises a user key (or returns it as is
+/// when `pseudonymizeUsers` is off). `etag` / `version` identify the source document.
+pub fn registry_loaded(
+    api: Option<String>,
+    c: &crate::rules::RegChange,
+    info: &LoadInfo,
+    p: &dyn Fn(&str) -> String,
+) -> Line {
+    let LoadInfo {
+        entries,
+        releases,
+        skipped,
+        version,
+        etag,
+    } = *info;
+    let data = json!({
+        "first": c.first,
+        "version": version.map(|v| safe(v, 64)),
+        "etag": etag.map(|v| safe(v, 64)),
+        "entries": entries,
+        "releases": releases,
+        "skipped": skipped,
+        "addedCount": c.added.len(),
+        "removedCount": c.removed.len(),
+        "changedCount": c.changed.len(),
+        "newReleasesCount": c.new_releases.len(),
+        "added": listed(&c.added, p),
+        "removed": listed(&c.removed, p),
+        "changed": listed(&c.changed, p),
+        "newReleases": listed(&c.new_releases, p),
+        "truncated": c.added.len().max(c.removed.len()).max(c.changed.len()).max(c.new_releases.len()) > MAX_LISTED,
+    });
+    Line {
+        event: "registry_loaded",
+        api,
+        data: Some(data),
+        ..Default::default()
+    }
+}
+
+/// Audit line for a refused registry document (the last known list stays in force).
+pub fn registry_rejected(api: Option<String>, r: &crate::rules::RegistryReject) -> Line {
+    Line {
+        event: "registry_rejected",
+        api,
+        reason: Some(r.kind.to_string()),
+        detail: Some(format!("{}; keeping last known list", r.detail)),
+        ..Default::default()
+    }
+}
+
+/// Start-up line listing invalid configuration values: field and reason code only, never the value.
+/// None when the configuration is clean.
+pub fn config_invalid(errs: &[crate::settings::ConfigError]) -> Option<Line> {
+    if errs.is_empty() {
+        return None;
+    }
+    let items: Vec<Value> = errs
+        .iter()
+        .take(MAX_LISTED)
+        .map(|e| json!({"field": safe(&e.field, 80), "reason": e.reason}))
+        .collect();
+    Some(Line {
+        event: "config_invalid",
+        detail: Some(format!(
+            "{} invalid value(s); documented fail behaviour applies",
+            errs.len()
+        )),
+        data: Some(
+            json!({"count": errs.len(), "errors": items, "truncated": errs.len() > MAX_LISTED}),
+        ),
+        ..Default::default()
+    })
 }

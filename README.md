@@ -58,7 +58,7 @@ cd ai-user-quarantine-definition && make build && anypoint-cli-v4 pdk policy-def
 cd ../ai-user-quarantine-flex
 # rust-toolchain.toml pins Rust 1.89 + wasm32-wasip1
 sh tests/fixtures/generate.sh   # throwaway test keys (never committed)
-cargo test --lib                # 53 unit + pdk-unit tests  (or: make test)
+cargo test --lib                # 59 unit + pdk-unit tests  (or: make test)
 make build                  # wasm
 make run                    # local gateway in Docker (needs playground/config/registration.yaml)
 ```

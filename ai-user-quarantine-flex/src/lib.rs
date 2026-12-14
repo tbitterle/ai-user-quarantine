@@ -1029,6 +1029,26 @@ fn build_verifiers(s: &Settings) -> Vec<(String, SignatureValidator)> {
     out
 }
 
+/// Redacted description of a configuration parse failure.
+///
+/// The configuration carries secrets, and serde_json's `Display` text quotes the offending value
+/// (`invalid type: string "..."`), so the error text is built ONLY from the error category and the
+/// line/column. Never put `e`'s Display text or the raw configuration bytes in a message.
+fn config_parse_error(e: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    let category = match e.classify() {
+        Category::Io => "I/O error",
+        Category::Syntax => "syntax error",
+        Category::Data => "value of the wrong type or shape",
+        Category::Eof => "unexpected end of input",
+    };
+    format!(
+        "cannot parse configuration: {category} at line {} column {} (value withheld)",
+        e.line(),
+        e.column()
+    )
+}
+
 #[entrypoint]
 async fn configure(
     launcher: Launcher,
@@ -1040,7 +1060,7 @@ async fn configure(
     policy_violations: PolicyViolations,
 ) -> Result<()> {
     let config: Config = serde_json::from_slice(&bytes)
-        .map_err(|e| anyhow!("ai-user-quarantine: cannot parse configuration: {e}"))?;
+        .map_err(|e| anyhow!("ai-user-quarantine: {}", config_parse_error(&e)))?;
     let timer = clock.period(Duration::from_secs(1));
     let now = now_of(&timer);
     let settings = Settings::from_raw(raw_from(&config), now);

@@ -45,7 +45,7 @@
 
 **Local Mode?** Works. Policy violations and platform alerts are not available there; use the log lines and webhooks.
 
-**What has been tested, and what hasn't?** Tested end to end against A2D mock MCP, A2A v0.3/v1.0, LLM and REST upstreams on a managed Omni Gateway (1.14.4) and in Local Mode (47/47 each), plus 59 unit tests. Not yet tested: a live tenant of a real IdP (the tests use synthetic Entra/Okta/Salesforce-shaped keys), and multi-replica behaviour beyond the documented per-replica store. See the **Security** tab for the trust model.
+**What has been tested, and what hasn't?** Tested end to end against A2D mock MCP, A2A v0.3/v1.0, LLM and REST upstreams on a managed Omni Gateway (1.14.4) and in Local Mode (47/47 each), plus 60 unit tests. Not yet tested: a live tenant of a real IdP (the tests use synthetic Entra/Okta/Salesforce-shaped keys), and multi-replica behaviour beyond the documented per-replica store. See the **Security** tab for the trust model.
 
 ## See Also
 - Protocols: [MCP specification](https://modelcontextprotocol.io/specification/2025-06-18) · [A2A specification](https://a2a-protocol.org/latest/specification/)

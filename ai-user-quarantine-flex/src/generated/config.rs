@@ -65,8 +65,6 @@ pub struct Config {
     pub mode: String,
     #[serde(alias = "neverAutoQuarantine")]
     pub never_auto_quarantine: Option<Vec<String>>,
-    #[serde(alias = "protectedAgents")]
-    pub protected_agents: Option<Vec<String>>,
     #[serde(alias = "notifyAuthorization")]
     pub notify_authorization: Option<String>,
     #[serde(alias = "notifyDedupSeconds")]
@@ -85,6 +83,8 @@ pub struct Config {
         deserialize_with = "pdk::serde::deserialize_service_opt"
     )]
     pub notify_service: Option<pdk::hl::Service>,
+    #[serde(alias = "protectedAgents")]
+    pub protected_agents: Option<Vec<String>>,
     #[serde(alias = "protocol")]
     pub protocol: Option<String>,
     #[serde(alias = "pseudonymSalt")]
@@ -132,9 +132,10 @@ pub struct Config {
 fn init(abi: &dyn pdk::flex_abi::api::FlexAbi) -> Result<(), anyhow::Error> {
     let config: Config = serde_json::from_slice(abi.get_configuration()).map_err(|err| {
         anyhow::anyhow!(
-            "Failed to parse configuration '{}'. Cause: {}",
-            String::from_utf8_lossy(abi.get_configuration()),
-            err
+            "Failed to parse configuration (value withheld). Cause: {:?} at line {} column {}",
+            err.classify(),
+            err.line(),
+            err.column()
         )
     })?;
     if config.notify_service.is_some() {

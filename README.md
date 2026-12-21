@@ -70,3 +70,7 @@ Retire this policy as soon as the platform offers per-user quarantine natively. 
 
 ## License
 Apache-2.0. See `LICENSE`.
+
+## Changes
+- **1.0.2** (2026-12-21): security hardening, no behaviour change. Configuration parse errors no longer quote configuration values (sensitive values included): the message carries the error category, line and column only (canary unit test). The PDK-generated `init` gets the same redaction at build time (`redact-generated-init.sed`, run by `make build-asset-files`; the build fails if the raw dump survives).
+- **1.0.1**: see the GitHub release / tag `v1.0.1`.
